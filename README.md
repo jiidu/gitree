@@ -13,18 +13,19 @@ Everything happens in the browser: a repository on your own computer is never se
 
 ## Reading the tree
 
-| In the tree   | In the repository                                                             |
-| ------------- | ----------------------------------------------------------------------------- |
-| Trunk         | The main branch                                                               |
-| Limb          | A branch, growing from the commit it was started from                         |
-| Leaf          | A commit; its colour tells if the branch is in progress, merged or left quiet |
-| Knot          | A merge commit                                                                |
-| Ringed bud    | The tip of a branch that still exists                                         |
-| Apple         | A merge: the branch bore fruit                                                |
-| Golden pear   | A tag                                                                         |
-| Bird          | One of the five latest authors, sitting by their newest commit                |
-| Root          | A top-level directory, thicker the more files it has                          |
-| Separate stem | A history that shares no commits with the main branch                         |
+| In the tree   | In the repository                                                              |
+| ------------- | ------------------------------------------------------------------------------ |
+| Trunk         | The main branch                                                                |
+| Limb          | A branch, growing from the commit it was started from                          |
+| Leaf          | A commit; its colour tells if the branch is in progress, merged or left quiet  |
+| Knot          | A merge commit                                                                 |
+| Ringed bud    | The tip of a branch that still exists                                          |
+| Apple         | A merge: the branch bore fruit                                                 |
+| Golden pear   | A tag                                                                          |
+| Bird          | One of the five latest authors, sitting by their newest commit                 |
+| Bough         | In a long history, one stretch of a branch's commits, the oldest at the bottom |
+| Root          | A top-level directory, thicker the more files it has                           |
+| Separate stem | A history that shares no commits with the main branch                          |
 
 Click a leaf to see its commit, a branch to find it and see where it was merged, or an author to highlight their
 leaves. **Grow** plays the history from the first commit to the last. Drag to move, scroll or pinch to

@@ -11,6 +11,9 @@ const TWIG_WIDTH = 0.8;
 const MIN_LEAF_SCREEN_LENGTH = 3.2;
 const DIMMED_ALPHA = 0.13;
 
+// The light on thinner wood than this could not be seen.
+const MIN_LIT_SCREEN_WIDTH = 2;
+
 const KNOT_RADIUS = 2.6;
 const END_MARK_RADIUS = 4.5;
 const MIN_MARK_SCREEN_RADIUS = 2.5;
@@ -36,7 +39,7 @@ export function paintTree(context, { size, camera, scene, flock, theme, marks, n
 
   paintGround(context, camera, size, theme);
   paintRoots(context, scene, theme);
-  paintLimbs(context, scene, theme, marks.selectedLimb);
+  paintLimbs(context, camera, scene, theme, marks.selectedLimb);
   paintLeaves(context, camera, size, scene, theme, marks.author);
   paintEndMarks(context, camera, scene, theme);
   paintFruit(context, camera, scene, theme);
@@ -103,9 +106,9 @@ function limbOutline(scene, view) {
   return { points, widths };
 }
 
-function paintLimbs(context, scene, theme, selectedLimb) {
+function paintLimbs(context, camera, scene, theme, selectedLimb) {
   // Children first: the parent then covers the joints.
-  for (const view of [...scene.limbViews].reverse()) {
+  for (const view of [...scene.woodViews].reverse()) {
     if (!view.isVisible) {
       continue;
     }
@@ -113,7 +116,8 @@ function paintLimbs(context, scene, theme, selectedLimb) {
     context.fillStyle = view.limb === selectedLimb ? theme.accent : theme.wood;
     fillTapered(context, points, widths);
 
-    if (view.limb !== selectedLimb) {
+    const isWideEnoughForLight = view.baseWidth * camera.scale > MIN_LIT_SCREEN_WIDTH;
+    if (view.limb !== selectedLimb && isWideEnoughForLight) {
       // A narrow lighter stripe on the left side gives the wood some roundness.
       const litPoints = points.map((point, index) => ({
         ...point,

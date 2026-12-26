@@ -1,5 +1,7 @@
 /** Works out what the tree looks like at one moment of its history: which commits exist and how thick limbs are. */
-import { commitFraction, pointAt, randomFrom } from './layout.js';
+import { BOUGH_BARE_PART } from './boughs.js';
+import { pointAt, randomFrom, shareAlong } from './curves.js';
+import { commitFraction } from './layout.js';
 import { Wind } from './wind.js';
 
 const LIMB_BASE_WIDTH = 2;
@@ -22,20 +24,25 @@ export class TreeScene {
     this.setVisibleCount(history.commits.length);
   }
 
-  /** The point and leaf direction of each commit. The point on the limb never moves while the tree grows. */
+  /**
+   * The point and leaf direction of each commit. The point never moves while the tree grows.
+   * Boughs come after the limbs they grow from, so a commit ends up on the last and smallest one that has it.
+   */
   placeCommits() {
     const places = new Array(this.history.commits.length);
-    for (const { limb, points, length } of this.layout.shapes) {
-      const roomPerCommit = length / Math.max(limb.commits.length, 1);
+    this.layout.shapes.forEach((shape, shapeIndex) => {
+      const { limb, commits, points, length } = shape;
+      const roomPerCommit = length / Math.max(commits.length, 1);
       const longestTwig = Math.max((LEAF_ROOM * LEAF_LENGTH ** 2) / roomPerCommit - LEAF_LENGTH / 2, 0);
-      limb.commits.forEach((commitIndex, position) => {
-        const fraction = commitFraction(limb, position);
+      commits.forEach((commitIndex, position) => {
+        const fraction = shapeFraction(shape, position);
         const point = pointAt(points, fraction);
         const side = position % 2 === 0 ? 1 : -1;
         const seed = randomFrom(this.history.commits[commitIndex].hash);
-        const isTip = position === limb.commits.length - 1;
+        const isTip = position === commits.length - 1;
         places[commitIndex] = {
           limb,
+          shapeIndex,
           fraction,
           side,
           seed,
@@ -47,36 +54,39 @@ export class TreeScene {
           isMerge: this.history.commits[commitIndex].parents.length > 1,
         };
       });
-    }
+    });
     return places;
   }
 
   setVisibleCount(visibleCount) {
     this.visibleCount = visibleCount;
-    this.limbViews = this.layout.shapes.map(shape => this.createLimbView(shape));
+    // Limbs first, each at the index of its id, and then the boughs.
+    this.woodViews = this.layout.shapes.map(shape => this.createView(shape));
+    this.limbViews = this.woodViews.slice(0, this.limbs.length);
     this.addWeightToParents();
     this.setWidths();
   }
 
-  createLimbView(shape) {
-    const { limb } = shape;
-    const visibleCommits = countBelow(limb.commits, this.visibleCount);
-    const isSprout = limb.commits.length === 0;
+  createView(shape) {
+    const { limb, commits } = shape;
+    const visibleCommits = countBelow(commits, this.visibleCount);
+    const isSprout = commits.length === 0;
     const isVisible = isSprout ? limb.forkCommit < this.visibleCount : visibleCommits > 0;
-    const isComplete = visibleCommits === limb.commits.length;
+    const isComplete = visibleCommits === commits.length;
     return {
       shape,
       limb,
       isVisible,
       isComplete,
-      endFraction: isComplete ? 1 : commitFraction(limb, visibleCommits - 1),
+      endFraction: isComplete ? 1 : shapeFraction(shape, visibleCommits - 1),
       weight: visibleCommits,
       baseWidth: 0,
     };
   }
 
   addWeightToParents() {
-    // Children come after their parents, so going backwards sums whole subtrees.
+    // Children come after their parents, so going backwards sums whole subtrees. The commits of boughs are
+    // already counted in their limbs.
     for (const view of [...this.limbViews].reverse()) {
       if (view.shape.parentId !== null) {
         this.limbViews[view.shape.parentId].weight += view.weight;
@@ -85,10 +95,10 @@ export class TreeScene {
   }
 
   setWidths() {
-    for (const view of this.limbViews) {
+    for (const view of this.woodViews) {
       view.baseWidth = LIMB_BASE_WIDTH + LIMB_WIDTH_PER_ROOT_COMMIT * Math.sqrt(view.weight);
       if (view.shape.parentId !== null) {
-        const parentWidth = this.widthAt(this.limbViews[view.shape.parentId], view.shape.forkFraction);
+        const parentWidth = this.widthAt(this.woodViews[view.shape.parentId], view.shape.forkFraction);
         view.baseWidth = Math.min(view.baseWidth, Math.max(parentWidth * MAX_WIDTH_OF_PARENT, TIP_WIDTH));
       }
     }
@@ -123,7 +133,7 @@ export class TreeScene {
   barkPoint(commitIndex) {
     const place = this.commitPlaces[commitIndex];
     const { x, y } = this.commitPoint(commitIndex);
-    const halfWidth = this.widthAt(this.limbViews[place.limb.id], place.fraction) / 2;
+    const halfWidth = this.widthAt(this.woodViews[place.shapeIndex], place.fraction) / 2;
     return {
       x: x + Math.cos(place.lean) * place.side * halfWidth,
       y: y + Math.sin(place.lean) * place.side * halfWidth,
@@ -164,6 +174,12 @@ export class TreeScene {
     }
     return nearest;
   }
+}
+
+function shapeFraction(shape, position) {
+  return shape.isBough
+    ? shareAlong(position, shape.commits.length, BOUGH_BARE_PART)
+    : commitFraction(shape.limb, position);
 }
 
 /** How many numbers in a sorted list are smaller than the limit. */

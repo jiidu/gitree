@@ -2,12 +2,15 @@
  * Decides where everything in the tree is. Distances are in world units, which are pixels at zoom level 1.
  * The ground is at y = 0 and y grows downwards. "Lean" is an angle from straight up, positive to the right.
  */
+import { crownProfile, growBoughs, needsBoughs } from './boughs.js';
+import { createBends, growCurve, growLimb, LIMB_SAMPLES, pointAt, randomFrom, shareAlong } from './curves.js';
 
 const DEGREE = Math.PI / 180;
 
-// The size of the tree follows the square root of the history, so that both 10 and 10 000 commits look good.
+// The tree grows slower than its history, so that both 10 and 10 000 commits look good.
 const TRUNK_BASE_LENGTH = 300;
-const TRUNK_LENGTH_PER_ROOT_COMMIT = 36;
+const TRUNK_LENGTH_PER_COMMIT = 55;
+const TRUNK_LENGTH_EXPONENT = 0.42;
 const TRUNK_SAMPLES = 80;
 // The lowest part of the trunk has no commits, which leaves room between the ground and the first limb.
 const TRUNK_BARE_PART = 0.14;
@@ -16,28 +19,10 @@ const LIMB_BASE_LENGTH = 60;
 const LIMB_LENGTH_PER_COMMIT = 32;
 const LIMB_LENGTH_EXPONENT = 0.75;
 const LIMB_BARE_PART = 0.2;
-const LIMB_SAMPLES = 36;
 const SPROUT_LENGTH = 34;
 const MAX_LENGTH_OF_TRUNK = 0.6;
 // Limbs of limbs are shorter: the longest allowed length shrinks this much at every level.
 const LENGTH_LEFT_PER_LEVEL = 0.8;
-
-const FORK_ANGLE = 58 * DEGREE;
-const FORK_ANGLE_VARIATION = 9 * DEGREE;
-// Limbs that start from the same commit fan out by this much.
-const FAN_STEP = 14 * DEGREE;
-const MIN_FORK_ANGLE = 14 * DEGREE;
-const MAX_LEAN = 86 * DEGREE;
-// A limb bends towards the light: at its end this much of the original lean is left.
-const LEAN_LEFT_AT_END = 0.4;
-
-// Limbs do not grow straight: their direction wanders between bends. Most bend a little, some a lot.
-const BENDS_PER_LIMB = 5;
-const SLIGHT_BEND = 6 * DEGREE;
-const STRONG_BEND = 18 * DEGREE;
-const STRONG_BEND_SHARE = 0.25;
-// Short limbs have no room for big turns.
-const FULL_BEND_LENGTH = 220;
 
 const SAPLING_DISTANCE = 220;
 
@@ -47,69 +32,11 @@ const ROOT_LENGTH_SHARE = 0.17;
 const ROOT_SPREAD = 74 * DEGREE;
 const ROOT_SAMPLES = 14;
 
-/** A repeatable "random" number between 0 and 1, so that the same repository always gives the same tree. */
-export function randomFrom(text) {
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-  }
-  hash = Math.imul(hash ^ (hash >>> 15), 2246822507);
-  return ((hash ^ (hash >>> 13)) >>> 0) / 2 ** 32;
-}
-
-/**
- * Returns how much the direction of a limb differs from its smooth curve at each point (0–1). The turns go to
- * alternating sides, so that a crooked limb still ends up about where a straight one would.
- */
-function createBends(name, length) {
-  const isStrong = randomFrom(`${name} strength`) < STRONG_BEND_SHARE;
-  const size = (isStrong ? STRONG_BEND : SLIGHT_BEND) * Math.min(length / FULL_BEND_LENGTH, 1);
-  const firstSide = randomFrom(`${name} side`) < 0.5 ? -1 : 1;
-  const turns = [0];
-  for (let bend = 1; bend <= BENDS_PER_LIMB; bend++) {
-    const side = bend % 2 === 0 ? -firstSide : firstSide;
-    turns.push(side * size * (0.3 + 0.7 * randomFrom(`${name} bend ${bend}`)));
-  }
-  return share => {
-    const position = share * BENDS_PER_LIMB;
-    const index = Math.min(Math.floor(position), BENDS_PER_LIMB - 1);
-    const progress = position - index;
-    // Easing keeps the wood round at the bends instead of breaking it into straight pieces.
-    const eased = progress * progress * (3 - 2 * progress);
-    return turns[index] + (turns[index + 1] - turns[index]) * eased;
-  };
-}
-
-/** Draws a line of the given length whose direction at each point (0–1) comes from `leanAt`. */
-function growCurve(start, length, samples, leanAt) {
-  const points = [];
-  let { x, y } = start;
-  const step = length / samples;
-  for (let i = 0; i <= samples; i++) {
-    const lean = leanAt(i / samples);
-    points.push({ x, y, lean });
-    x += Math.sin(lean) * step;
-    y -= Math.cos(lean) * step;
-  }
-  return points;
-}
-
-export function pointAt(points, fraction) {
-  const position = Math.min(Math.max(fraction, 0), 1) * (points.length - 1);
-  const index = Math.min(Math.floor(position), points.length - 2);
-  const share = position - index;
-  const from = points[index];
-  const to = points[index + 1];
-  return {
-    x: from.x + (to.x - from.x) * share,
-    y: from.y + (to.y - from.y) * share,
-    lean: from.lean + (to.lean - from.lean) * share,
-  };
-}
-
 export function createLayout(history, limbs) {
-  const trunkLength = TRUNK_BASE_LENGTH + TRUNK_LENGTH_PER_ROOT_COMMIT * Math.sqrt(history.commits.length);
+  const trunkLength =
+    TRUNK_BASE_LENGTH + TRUNK_LENGTH_PER_COMMIT * history.commits.length ** TRUNK_LENGTH_EXPONENT;
   const forks = assignForks(limbs);
+  const hasCrown = needsBoughs(limbs[0].commits.length, trunkLength);
   const shapes = [];
   let saplingCount = 0;
 
@@ -132,13 +59,18 @@ export function createLayout(history, limbs) {
       const parentShape = shapes[fork.parent.id];
       const start = pointAt(parentShape.points, fork.fraction);
       level = parentShape.level + 1;
-      const maxLength = trunkLength * MAX_LENGTH_OF_TRUNK * LENGTH_LEFT_PER_LEVEL ** (level - 1);
+      const levelShare = LENGTH_LEFT_PER_LEVEL ** (level - 1);
+      // In a tree with a crown, branches keep to its shape instead of sticking out at the top.
+      const crownShare = hasCrown && level === 1 ? crownProfile(fork.fraction) : 1;
+      const maxLength = trunkLength * MAX_LENGTH_OF_TRUNK * levelShare * crownShare;
       length = limbLength(limb, seed, maxLength);
       points = growLimb(start, length, fork, seed, createBends(`${limb.name}:${limb.id}`, length));
     }
     shapes.push({
       level,
       limb,
+      commits: limb.commits,
+      isBough: false,
       points,
       length,
       forkFraction: fork.fraction,
@@ -146,8 +78,20 @@ export function createLayout(history, limbs) {
     });
   }
 
+  // Boughs come after all limbs, so that a limb's id is also the index of its shape.
+  for (const { limb } of [...shapes]) {
+    growBoughs(shapes, limb.id, ordinaryCommits(history, limb));
+  }
+
   const roots = growRoots(history.directories, trunkLength);
   return { shapes, roots, trunkLength, bounds: findBounds(shapes, roots) };
+}
+
+/** Merge commits stay on the limb itself, where the merged branches are. */
+function ordinaryCommits(history, limb) {
+  return limb.commits
+    .map((commitIndex, position) => ({ commitIndex, fraction: commitFraction(limb, position) }))
+    .filter(({ commitIndex }) => history.commits[commitIndex].parents.length <= 1);
 }
 
 function trunkLean(share) {
@@ -160,19 +104,6 @@ function limbLength(limb, seed, maxLength) {
   }
   const length = LIMB_BASE_LENGTH + LIMB_LENGTH_PER_COMMIT * limb.commits.length ** LIMB_LENGTH_EXPONENT;
   return Math.min(length, maxLength) * (0.88 + 0.24 * seed);
-}
-
-function growLimb(start, length, fork, seed, bendAt) {
-  const angle = FORK_ANGLE - fork.fanPosition * FAN_STEP + (seed - 0.5) * 2 * FORK_ANGLE_VARIATION;
-  const wantedLean = start.lean + fork.side * Math.max(angle, MIN_FORK_ANGLE);
-  const lean = Math.min(Math.max(wantedLean, -MAX_LEAN), MAX_LEAN);
-
-  return growCurve(
-    start,
-    length,
-    LIMB_SAMPLES,
-    share => lean * (1 - (1 - LEAN_LEFT_AT_END) * share) + bendAt(share)
-  );
 }
 
 /** Chooses for every limb the place on its parent, and the side: neighbouring limbs go to opposite sides. */
@@ -217,7 +148,7 @@ function assignForks(limbs) {
 /** How far along its limb a commit is, from 0 at the base to 1 at the tip. */
 export function commitFraction(limb, position) {
   const barePart = limb.id === 0 ? TRUNK_BARE_PART : LIMB_BARE_PART;
-  return barePart + (1 - barePart) * ((position + 1) / limb.commits.length);
+  return shareAlong(position, limb.commits.length, barePart);
 }
 
 /** The top-level directories of the repository are the roots: the more files, the longer and thicker. */

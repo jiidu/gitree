@@ -2,7 +2,7 @@
  * The birds of the tree. Each one is an author who has been active lately, and it sits by that author's newest
  * commit. When time moves on or the author commits elsewhere, the bird flies to the new place.
  */
-import { pointAt } from './layout.js';
+import { pointAt } from './curves.js';
 
 const MAX_BIRDS = 5;
 
@@ -71,21 +71,21 @@ export class Flock {
 
   /** Slides down along the limb until there is room beside the other birds. */
   findFreePerch(commitIndex, takenPerches) {
-    const { limb, fraction } = this.scene.commitPlaces[commitIndex];
+    const { shapeIndex, fraction } = this.scene.commitPlaces[commitIndex];
     const spacing = this.size * PERCH_SPACING;
-    let perch = this.perchAt(limb, fraction);
+    let perch = this.perchAt(shapeIndex, fraction);
     for (let place = fraction - SLIDE_STEP; place > 0; place -= SLIDE_STEP) {
       const isFree = takenPerches.every(other => Math.hypot(other.x - perch.x, other.y - perch.y) >= spacing);
       if (isFree) {
         break;
       }
-      perch = this.perchAt(limb, place);
+      perch = this.perchAt(shapeIndex, place);
     }
     return perch;
   }
 
-  perchAt(limb, fraction) {
-    const view = this.scene.limbViews[limb.id];
+  perchAt(shapeIndex, fraction) {
+    const view = this.scene.woodViews[shapeIndex];
     const { x, y, lean } = pointAt(view.shape.points, fraction);
     const halfWidth = this.scene.widthAt(view, fraction) / 2;
     if (Math.abs(lean) < STEEP_LEAN) {
