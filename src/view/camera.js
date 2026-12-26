@@ -17,6 +17,15 @@ export class Camera {
     return { x: (worldX - this.x) * this.scale, y: (worldY - this.y) * this.scale };
   }
 
+  /** The same view for something that has been moved to (x, y) in the world. */
+  shifted(x, y) {
+    const camera = new Camera();
+    camera.x = this.x - x;
+    camera.y = this.y - y;
+    camera.scale = this.scale;
+    return camera;
+  }
+
   panBy(screenDeltaX, screenDeltaY) {
     this.x -= screenDeltaX / this.scale;
     this.y -= screenDeltaY / this.scale;

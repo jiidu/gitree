@@ -14,7 +14,7 @@ function createFlock() {
   const history = createHistory(createExampleSource());
   const limbs = buildLimbs(history);
   const scene = new TreeScene(history, limbs, createLayout(history, limbs));
-  return { scene, flock: new Flock(scene, () => 0.25) };
+  return { scene, flock: new Flock(scene, { random: () => 0.25 }) };
 }
 
 function flyTenSeconds(flock) {

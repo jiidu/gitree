@@ -8,24 +8,23 @@
 
 /** Connects the sources, the model, the drawing and the controls. */
 import { createExampleSource } from './model/example-history.js';
-import { createHistory } from './model/history.js';
-import { buildLimbs } from './model/limbs.js';
+
 import { folderFromFileList, folderFromHandle } from './sources/folder.js';
 import { parseRepositoryAddress, readGithubRepository } from './sources/github-repository.js';
+import { parseUserName, readGithubUser } from './sources/github-user.js';
 import { readLocalRepository } from './sources/local-repository.js';
 import { fillCommitCard } from './ui/commit-card.js';
 import { countOf, formatDate, formatNumber } from './ui/format.js';
-import { countCommitsByAuthor, fillAuthorList, fillBranchList } from './ui/lists.js';
+import { countCommitsByAuthor, fillAuthorList, fillBranchList, fillRepositoryList } from './ui/lists.js';
 import { attachPointerControls, ZOOM_STEP } from './ui/pointer-controls.js';
 import { Timeline } from './ui/timeline.js';
 import { BIRD_CENTER_HEIGHT, birdScale } from './view/bird-painter.js';
 import { Camera } from './view/camera.js';
 import { Flock } from './view/flock.js';
+import { createScene, findTreeAt, plantForest, setForestMoment } from './view/forest.js';
 import { limbTitle } from './view/labels.js';
-import { createLayout } from './view/layout.js';
-import { paintTree } from './view/painter.js';
+import { paintForest, paintTree } from './view/painter.js';
 import { readTheme } from './view/theme.js';
-import { TreeScene } from './view/tree-scene.js';
 
 const HOVER_DISTANCE_PIXELS = 14;
 const FIT_MARGIN_PIXELS = 50;
@@ -34,6 +33,7 @@ const TOOLTIP_OFFSET_PIXELS = 14;
 const NARROW_SCREEN = window.matchMedia('(max-width: 760px)');
 const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
 const REPOSITORY_PARAMETER = 'repo';
+const USER_PARAMETER = 'user';
 const BIRD_HOVER_PIXELS = 12;
 const BIRD_OUTING_INTERVAL_MS = 8000;
 // Swaying is slow, so fewer frames than for the birds are enough and the computer stays cool.
@@ -50,8 +50,11 @@ const tooltip = element('tooltip');
 const camera = new Camera();
 const marks = { hoveredCommit: null, selectedCommit: null, selectedLimb: null, author: null };
 let theme = readTheme();
+// The tree that is open. While the forest is shown these are null.
 let scene = null;
 let flock = null;
+// Kept also while one of its trees is open, so that the user can come back.
+let forest = null;
 let isPaintScheduled = false;
 let isWindWanted = !REDUCED_MOTION.matches;
 let windTimer = null;
@@ -74,7 +77,7 @@ function requestPaint() {
   isPaintScheduled = true;
   requestAnimationFrame(now => {
     isPaintScheduled = false;
-    if (scene) {
+    if (shownTrees().length > 0) {
       const size = {
         width: canvas.clientWidth,
         height: canvas.clientHeight,
@@ -82,26 +85,40 @@ function requestPaint() {
       };
       moveBirds(now);
       blowWind(now);
-      paintTree(context, { size, camera, scene, flock, theme, marks, now });
+      if (scene) {
+        paintTree(context, { size, camera, scene, flock, theme, marks, now });
+      } else {
+        paintForest(context, { size, camera, forest, theme, now });
+      }
     }
   });
 }
 
+/** The trees on the screen: the open one, or all of the forest. */
+function shownTrees() {
+  if (scene) {
+    return [{ scene, flock }];
+  }
+  return forest ? forest.trees : [];
+}
+
 /** Birds in the air keep the drawing going; when all have landed, nothing is drawn until something changes. */
 function moveBirds(now) {
+  const flocks = shownTrees().map(tree => tree.flock);
   if (REDUCED_MOTION.matches) {
-    flock.land();
+    flocks.forEach(each => each.land());
     return;
   }
-  flock.step(now);
-  if (flock.isMoving) {
+  flocks.forEach(each => each.step(now));
+  if (flocks.some(each => each.isMoving)) {
     requestPaint();
   }
 }
 
 function blowWind(now) {
-  scene.wind.step(now);
-  if (scene.wind.isMoving && windTimer === null) {
+  const winds = shownTrees().map(tree => tree.scene.wind);
+  winds.forEach(wind => wind.step(now));
+  if (winds.some(wind => wind.isMoving) && windTimer === null) {
     windTimer = setTimeout(() => {
       windTimer = null;
       requestPaint();
@@ -111,17 +128,23 @@ function blowWind(now) {
 
 function updateWind() {
   const button = element('wind');
-  const isTooLarge = scene.history.commits.length > WIND_MAX_COMMITS;
-  scene.wind.isOn = isWindWanted && !isTooLarge;
+  const scenes = shownTrees().map(tree => tree.scene);
+  const commitCount = scenes.reduce((sum, each) => sum + each.history.commits.length, 0);
+  const isTooLarge = commitCount > WIND_MAX_COMMITS;
+  const isOn = isWindWanted && !isTooLarge;
+  for (const { wind } of scenes) {
+    wind.isOn = isOn;
+  }
   button.disabled = isTooLarge;
-  button.title = isTooLarge ? 'This tree has too many leaves to move smoothly' : '';
-  button.setAttribute('aria-pressed', String(scene.wind.isOn));
+  button.title = isTooLarge ? 'There are too many leaves to move smoothly' : '';
+  button.setAttribute('aria-pressed', String(isOn));
   requestPaint();
 }
 
 function sendBirdOut() {
   if (!REDUCED_MOTION.matches && !document.hidden) {
-    flock.startOuting();
+    const trees = shownTrees();
+    trees[Math.floor(Math.random() * trees.length)].flock.startOuting();
     requestPaint();
   }
 }
@@ -144,11 +167,17 @@ function freeScreenArea() {
 }
 
 function fitTree() {
-  camera.fit(scene.layout.bounds, freeScreenArea());
+  camera.fit(scene ? scene.layout.bounds : forest.bounds, freeScreenArea());
   requestPaint();
 }
 
 function showMoment(visibleCount) {
+  if (!scene) {
+    const time = setForestMoment(forest, visibleCount);
+    element('moment-label').textContent = `${formatDate(time)}, commit ${formatNumber(visibleCount)}`;
+    requestPaint();
+    return;
+  }
   scene.setVisibleCount(visibleCount);
   flock.chooseTargets();
   const { commits } = scene.history;
@@ -219,6 +248,10 @@ function findBirdAt(position) {
 }
 
 function hover(position) {
+  if (!scene) {
+    hoverForest(position);
+    return;
+  }
   const bird = position && findBirdAt(position);
   const commitIndex = bird ? bird.commitIndex : position && findCommitAt(position);
   canvas.classList.toggle('pointing', commitIndex !== null);
@@ -229,6 +262,22 @@ function hover(position) {
   tooltip.hidden = commitIndex === null;
   if (commitIndex !== null) {
     fillTooltip(commitIndex);
+    placeTooltip(position);
+  }
+}
+
+function hoverForest(position) {
+  const tree = position && findTreeAt(forest, camera.toWorld(position.x, position.y));
+  canvas.classList.toggle('pointing', tree !== null);
+  tooltip.hidden = tree === null;
+  if (tree !== null) {
+    const { commits } = tree.scene.history;
+    const name = document.createElement('strong');
+    name.textContent = tree.name;
+    tooltip.replaceChildren(
+      name,
+      `${countOf(commits.length, 'commit')}, latest ${formatDate(commits.at(-1).time)}`
+    );
     placeTooltip(position);
   }
 }
@@ -250,6 +299,13 @@ function placeTooltip({ x, y }) {
 }
 
 function click(position) {
+  if (!scene) {
+    const tree = findTreeAt(forest, camera.toWorld(position.x, position.y));
+    if (tree) {
+      showTreeOfForest(tree);
+    }
+    return;
+  }
   const commitIndex = findBirdAt(position)?.commitIndex ?? findCommitAt(position);
   chooseCommit(commitIndex);
   chooseLimb(commitIndex === null ? null : scene.commitPlaces[commitIndex].limb);
@@ -258,21 +314,57 @@ function click(position) {
 // ---- Opening repositories ----
 
 function showSource(source) {
-  const history = createHistory(source);
-  const limbs = buildLimbs(history);
-  scene = new TreeScene(history, limbs, createLayout(history, limbs));
+  scene = createScene(source);
   flock = new Flock(scene);
-  updateWind();
+  const { history, limbs } = scene;
+  prepareView();
 
-  Object.assign(marks, { hoveredCommit: null, selectedCommit: null, selectedLimb: null, author: null });
-  element('commit-card').hidden = true;
-  tooltip.hidden = true;
   markChosenBranch = fillBranchList(element('branches'), limbs, chooseBranchFromList);
   markChosenAuthor = fillAuthorList(element('authors'), history.commits, chooseAuthor);
   describeRepository(history, limbs);
 
   timeline.reset(history.commits.length);
   fitTree();
+}
+
+/** What has to be done whenever something else comes to the screen. */
+function prepareView() {
+  Object.assign(marks, { hoveredCommit: null, selectedCommit: null, selectedLimb: null, author: null });
+  element('commit-card').hidden = true;
+  tooltip.hidden = true;
+  document.body.dataset.view = scene ? 'tree' : 'forest';
+  element('back-to-forest').hidden = !scene || !forest;
+  element('load-whole').hidden = true;
+  updateWind();
+}
+
+function showForest() {
+  scene = null;
+  flock = null;
+  prepareView();
+
+  const { trees, times } = forest;
+  fillRepositoryList(element('repositories'), trees, showTreeOfForest);
+  element('repository-name').textContent = forest.name;
+  element('summary').textContent = [
+    countOf(trees.length, 'repository', 'repositories'),
+    countOf(times.length, 'commit'),
+    `${formatDate(times[0])} – ${formatDate(times.at(-1))}`,
+  ].join(', ');
+  element('notice').textContent = forest.notices.join(' ');
+  canvas.setAttribute(
+    'aria-label',
+    `The repositories of ${forest.name} drawn as a forest. The repository list tells the same as text.`
+  );
+
+  timeline.reset(times.length);
+  fitTree();
+}
+
+/** Opens a tree with what the forest already knows of it, without new requests to GitHub. */
+function showTreeOfForest(tree) {
+  showSource(tree.source);
+  element('load-whole').hidden = false;
 }
 
 function describeRepository(history, limbs) {
@@ -299,11 +391,11 @@ function setBusy(isBusy) {
 }
 
 /** Runs one loading at a time and shows its progress and its errors. Returns whether it succeeded. */
-async function open(load) {
+async function open(load, show) {
   setBusy(true);
   element('error').textContent = '';
   try {
-    showSource(await load(message => (element('status').textContent = message)));
+    show(await load(message => (element('status').textContent = message)));
     startGrowing();
     return true;
   } catch (error) {
@@ -340,28 +432,63 @@ async function openLocalFolder() {
   await openFolder(folderFromHandle(handle));
 }
 
+/** Shows a repository that is not a part of the forest, which is then forgotten. */
+function showOnlyTree(source) {
+  forest = null;
+  showSource(source);
+}
+
 async function openFolder(folder) {
-  if (await open(onProgress => readLocalRepository(folder, onProgress))) {
-    setRepositoryParameter(null);
+  const load = onProgress => readLocalRepository(folder, onProgress);
+  if (await open(load, showOnlyTree)) {
+    setAddressParameter(null);
   }
 }
 
+function readToken() {
+  return element('github-token').value.trim();
+}
+
+/** Opens one repository for "owner/name" and a forest of all of them for just "owner". */
 async function openGithub(input) {
   const address = parseRepositoryAddress(input);
-  if (!address) {
-    element('error').textContent = 'Write the repository as owner/name, for example git/git.';
-    return;
+  const userName = parseUserName(input);
+  if (address) {
+    await openGithubRepository(address, showOnlyTree);
+  } else if (userName) {
+    await openGithubUser(userName);
+  } else {
+    element('error').textContent = 'Write a name for all its repositories, or owner/name for one of them.';
   }
-  const token = element('github-token').value.trim();
-  if (await open(onProgress => readGithubRepository(address, token, onProgress))) {
-    setRepositoryParameter(`${address.owner}/${address.name}`);
+}
+
+async function openGithubRepository(address, show) {
+  const load = onProgress => readGithubRepository(address, readToken(), onProgress);
+  if (await open(load, show)) {
+    setAddressParameter(REPOSITORY_PARAMETER, `${address.owner}/${address.name}`);
   }
+}
+
+async function openGithubUser(userName) {
+  const load = onProgress => readGithubUser(userName, readToken(), onProgress);
+  const show = ({ name, repositories, notices }) => {
+    forest = { name, notices, ...plantForest(repositories, freeScreenArea()) };
+    showForest();
+  };
+  if (await open(load, show)) {
+    setAddressParameter(USER_PARAMETER, userName);
+  }
+}
+
+function returnToForest() {
+  showForest();
+  setAddressParameter(USER_PARAMETER, forest.name);
 }
 
 /** Keeps the address of the page such that it can be shared or bookmarked. */
-function setRepositoryParameter(repository) {
+function setAddressParameter(parameter, value) {
   const url = new URL(window.location.href);
-  url.search = repository ? `?${REPOSITORY_PARAMETER}=${repository}` : '';
+  url.search = parameter ? `?${parameter}=${value}` : '';
   window.history.replaceState(null, '', url);
 }
 
@@ -411,6 +538,11 @@ function attachControls() {
     openGithub(element('github-address').value);
   });
 
+  element('back-to-forest').addEventListener('click', returnToForest);
+  element('load-whole').addEventListener('click', () => {
+    openGithubRepository(parseRepositoryAddress(scene.history.name), showSource);
+  });
+
   setInterval(sendBirdOut, BIRD_OUTING_INTERVAL_MS);
   new ResizeObserver(resizeCanvas).observe(canvas);
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -425,7 +557,8 @@ function start() {
     togglePanel();
   }
   showSource(createExampleSource());
-  const requested = new URLSearchParams(window.location.search).get(REPOSITORY_PARAMETER);
+  const parameters = new URLSearchParams(window.location.search);
+  const requested = parameters.get(REPOSITORY_PARAMETER) ?? parameters.get(USER_PARAMETER);
   if (requested) {
     element('github-address').value = requested;
     openGithub(requested);

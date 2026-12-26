@@ -70,6 +70,18 @@ export function fillBranchList(list, limbs, onChoose) {
   return fillList(list, entries);
 }
 
+export function fillRepositoryList(list, trees, onChoose) {
+  const entries = trees.map(tree => ({
+    key: tree,
+    name: tree.name,
+    count: tree.scene.history.commits.length,
+    description: countOf(tree.scene.history.commits.length, 'commit'),
+    leafState: null,
+    onClick: () => onChoose(tree),
+  }));
+  fillList(list, entries);
+}
+
 export function describeState(limb) {
   if (limb.id === 0) {
     return 'the trunk';

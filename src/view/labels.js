@@ -39,6 +39,29 @@ export function paintLabels(context, size, camera, scene, theme, selectedLimb) {
   }
 }
 
+/** The name of a tree in a forest is on the ground under it, and is cut when it is wider than the tree's place. */
+export function paintTreeName(context, camera, tree, theme) {
+  const { x, y } = camera.toScreen(0, 0);
+  context.font = `600 ${FONT_SIZE}px ${theme.font}`;
+  context.textBaseline = 'middle';
+  context.textAlign = 'center';
+  context.fillStyle = theme.ink;
+  const text = cutToWidth(context, tree.name, tree.width * camera.scale - PADDING);
+  context.fillText(text, x, y + DISTANCE + PADDING);
+  context.textAlign = 'start';
+}
+
+function cutToWidth(context, text, maxWidth) {
+  if (context.measureText(text).width <= maxWidth) {
+    return text;
+  }
+  let length = text.length - 1;
+  while (length > 1 && context.measureText(`${text.slice(0, length)}…`).width > maxWidth) {
+    length--;
+  }
+  return `${text.slice(0, length)}…`;
+}
+
 /**
  * `side` tells which way the text continues from its point: 1 right, -1 left, 0 centred.
  * A text that would be cut by the edge of the screen is moved inside, if its point is on the screen.
