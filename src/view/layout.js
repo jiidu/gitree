@@ -33,9 +33,9 @@ const LEAN_LEFT_AT_END = 0.4;
 
 // Limbs do not grow straight: their direction wanders between bends. Most bend a little, some a lot.
 const BENDS_PER_LIMB = 5;
-const SLIGHT_BEND = 14 * DEGREE;
-const STRONG_BEND = 42 * DEGREE;
-const STRONG_BEND_SHARE = 0.35;
+const SLIGHT_BEND = 6 * DEGREE;
+const STRONG_BEND = 18 * DEGREE;
+const STRONG_BEND_SHARE = 0.25;
 // Short limbs have no room for big turns.
 const FULL_BEND_LENGTH = 220;
 
