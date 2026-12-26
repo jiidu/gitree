@@ -1600,20 +1600,9 @@
     }
   };
 
-  // src/view/layout.js
+  // src/view/curves.js
   var DEGREE = Math.PI / 180;
-  var TRUNK_BASE_LENGTH = 300;
-  var TRUNK_LENGTH_PER_ROOT_COMMIT = 36;
-  var TRUNK_SAMPLES = 80;
-  var TRUNK_BARE_PART = 0.14;
-  var LIMB_BASE_LENGTH = 60;
-  var LIMB_LENGTH_PER_COMMIT = 32;
-  var LIMB_LENGTH_EXPONENT = 0.75;
-  var LIMB_BARE_PART = 0.2;
   var LIMB_SAMPLES = 36;
-  var SPROUT_LENGTH = 34;
-  var MAX_LENGTH_OF_TRUNK = 0.6;
-  var LENGTH_LEFT_PER_LEVEL = 0.8;
   var FORK_ANGLE = 58 * DEGREE;
   var FORK_ANGLE_VARIATION = 9 * DEGREE;
   var FAN_STEP = 14 * DEGREE;
@@ -1621,16 +1610,10 @@
   var MAX_LEAN = 86 * DEGREE;
   var LEAN_LEFT_AT_END = 0.4;
   var BENDS_PER_LIMB = 5;
-  var SLIGHT_BEND = 14 * DEGREE;
-  var STRONG_BEND = 42 * DEGREE;
-  var STRONG_BEND_SHARE = 0.35;
+  var SLIGHT_BEND = 6 * DEGREE;
+  var STRONG_BEND = 18 * DEGREE;
+  var STRONG_BEND_SHARE = 0.25;
   var FULL_BEND_LENGTH = 220;
-  var SAPLING_DISTANCE = 220;
-  var MAX_ROOTS = 8;
-  var ROOT_LENGTH = 90;
-  var ROOT_LENGTH_SHARE = 0.17;
-  var ROOT_SPREAD = 74 * DEGREE;
-  var ROOT_SAMPLES = 14;
   function randomFrom(text) {
     let hash = 2166136261;
     for (let i = 0; i < text.length; i++) {
@@ -1680,147 +1663,19 @@
       lean: from.lean + (to.lean - from.lean) * share
     };
   }
-  function createLayout(history, limbs) {
-    const trunkLength = TRUNK_BASE_LENGTH + TRUNK_LENGTH_PER_ROOT_COMMIT * Math.sqrt(history.commits.length);
-    const forks = assignForks(limbs);
-    const shapes = [];
-    let saplingCount = 0;
-    for (const limb of limbs) {
-      const fork = forks.get(limb);
-      const seed = randomFrom(`${limb.name}:${limb.id}`);
-      let points;
-      let length;
-      let level = 0;
-      if (limb.id === 0) {
-        length = trunkLength;
-        points = growCurve({ x: 0, y: 0 }, length, TRUNK_SAMPLES, trunkLean);
-      } else if (fork.parent === null) {
-        saplingCount++;
-        const side = saplingCount % 2 === 0 ? -1 : 1;
-        const start2 = { x: side * SAPLING_DISTANCE * Math.ceil(saplingCount / 2) * (1 + seed / 4), y: 0 };
-        length = limbLength(limb, seed, trunkLength * MAX_LENGTH_OF_TRUNK);
-        points = growCurve(start2, length, LIMB_SAMPLES, (share) => side * 0.12 * Math.sin(share * 3));
-      } else {
-        const parentShape = shapes[fork.parent.id];
-        const start2 = pointAt(parentShape.points, fork.fraction);
-        level = parentShape.level + 1;
-        const maxLength = trunkLength * MAX_LENGTH_OF_TRUNK * LENGTH_LEFT_PER_LEVEL ** (level - 1);
-        length = limbLength(limb, seed, maxLength);
-        points = growLimb(start2, length, fork, seed, createBends(`${limb.name}:${limb.id}`, length));
-      }
-      shapes.push({
-        level,
-        limb,
-        points,
-        length,
-        forkFraction: fork.fraction,
-        parentId: fork.parent?.id ?? null
-      });
-    }
-    const roots = growRoots(history.directories, trunkLength);
-    return { shapes, roots, trunkLength, bounds: findBounds(shapes, roots) };
-  }
-  function trunkLean(share) {
-    return 0.07 * Math.sin(share * 5.2) + 0.03 * Math.sin(share * 13);
-  }
-  function limbLength(limb, seed, maxLength) {
-    if (limb.commits.length === 0) {
-      return SPROUT_LENGTH;
-    }
-    const length = LIMB_BASE_LENGTH + LIMB_LENGTH_PER_COMMIT * limb.commits.length ** LIMB_LENGTH_EXPONENT;
-    return Math.min(length, maxLength) * (0.88 + 0.24 * seed);
-  }
-  function growLimb(start2, length, fork, seed, bendAt) {
+  function growLimb(start2, length, fork, seed, bendAt, samples = LIMB_SAMPLES) {
     const angle = FORK_ANGLE - fork.fanPosition * FAN_STEP + (seed - 0.5) * 2 * FORK_ANGLE_VARIATION;
     const wantedLean = start2.lean + fork.side * Math.max(angle, MIN_FORK_ANGLE);
     const lean = Math.min(Math.max(wantedLean, -MAX_LEAN), MAX_LEAN);
     return growCurve(
       start2,
       length,
-      LIMB_SAMPLES,
+      samples,
       (share) => lean * (1 - (1 - LEAN_LEFT_AT_END) * share) + bendAt(share)
     );
   }
-  function assignForks(limbs) {
-    const trunk = limbs[0];
-    const forks = /* @__PURE__ */ new Map();
-    const childrenByParent = /* @__PURE__ */ new Map();
-    for (const limb of limbs) {
-      const isTrunk = limb === trunk;
-      const isCut = !isTrunk && limb.parent === null && limb.startsFromMissingParent;
-      const parent = isCut ? trunk : limb.parent;
-      let fraction = 0;
-      if (isCut) {
-        fraction = TRUNK_BARE_PART / 2;
-      } else if (parent) {
-        fraction = commitFraction(parent, parent.commits.indexOf(limb.forkCommit));
-      }
-      const fork = { parent, fraction, side: 1, fanPosition: 0 };
-      forks.set(limb, fork);
-      if (parent) {
-        childrenByParent.set(parent, [...childrenByParent.get(parent) ?? [], fork]);
-      }
-    }
-    for (const [parent, children] of childrenByParent) {
-      children.sort((a, b) => a.fraction - b.fraction);
-      let side = randomFrom(parent.name) < 0.5 ? -1 : 1;
-      let positionInGroup = 0;
-      children.forEach((fork, index) => {
-        const isSameGroup = index > 0 && children[index - 1].fraction === fork.fraction;
-        positionInGroup = isSameGroup ? positionInGroup + 1 : 0;
-        fork.side = side;
-        fork.fanPosition = Math.floor(positionInGroup / 2);
-        side = -side;
-      });
-    }
-    return forks;
-  }
-  function commitFraction(limb, position) {
-    const barePart = limb.id === 0 ? TRUNK_BARE_PART : LIMB_BARE_PART;
-    return barePart + (1 - barePart) * ((position + 1) / limb.commits.length);
-  }
-  function growRoots(directories, trunkLength) {
-    const sorted = [...directories].sort((a, b) => b.fileCount - a.fileCount);
-    const shown = sorted.slice(0, MAX_ROOTS);
-    const others = sorted.slice(MAX_ROOTS);
-    if (others.length > 0) {
-      const fileCount = others.reduce((sum, directory) => sum + directory.fileCount, 0);
-      shown.push({ name: `${others.length} other directories`, fileCount });
-    }
-    if (shown.length === 0) {
-      return [];
-    }
-    const largest = Math.max(...shown.map((directory) => directory.fileCount));
-    const ordered = [];
-    shown.forEach(
-      (directory, index) => index % 2 === 0 ? ordered.push(directory) : ordered.unshift(directory)
-    );
-    return ordered.map((directory, index) => {
-      const share = Math.sqrt(directory.fileCount / largest);
-      const side = ordered.length === 1 ? 0 : index / (ordered.length - 1) * 2 - 1;
-      const length = (ROOT_LENGTH + trunkLength * ROOT_LENGTH_SHARE) * (0.55 + 0.45 * share);
-      const downwards = Math.PI - side * ROOT_SPREAD;
-      const seed = randomFrom(directory.name);
-      const points = growCurve(
-        { x: 0, y: 0 },
-        length,
-        ROOT_SAMPLES,
-        (along) => downwards + 0.35 * Math.sin(along * 7 + seed * 6) * along
-      );
-      return { ...directory, share, points };
-    });
-  }
-  function findBounds(shapes, roots) {
-    const bounds = { left: 0, right: 0, top: 0, bottom: 0 };
-    for (const { points } of [...shapes, ...roots]) {
-      for (const { x, y } of points) {
-        bounds.left = Math.min(bounds.left, x);
-        bounds.right = Math.max(bounds.right, x);
-        bounds.top = Math.min(bounds.top, y);
-        bounds.bottom = Math.max(bounds.bottom, y);
-      }
-    }
-    return bounds;
+  function shareAlong(position, count, barePart) {
+    return barePart + (1 - barePart) * ((position + 1) / count);
   }
 
   // src/view/flock.js
@@ -1881,20 +1736,20 @@
     }
     /** Slides down along the limb until there is room beside the other birds. */
     findFreePerch(commitIndex, takenPerches) {
-      const { limb, fraction } = this.scene.commitPlaces[commitIndex];
+      const { shapeIndex, fraction } = this.scene.commitPlaces[commitIndex];
       const spacing = this.size * PERCH_SPACING;
-      let perch = this.perchAt(limb, fraction);
+      let perch = this.perchAt(shapeIndex, fraction);
       for (let place = fraction - SLIDE_STEP; place > 0; place -= SLIDE_STEP) {
         const isFree = takenPerches.every((other) => Math.hypot(other.x - perch.x, other.y - perch.y) >= spacing);
         if (isFree) {
           break;
         }
-        perch = this.perchAt(limb, place);
+        perch = this.perchAt(shapeIndex, place);
       }
       return perch;
     }
-    perchAt(limb, fraction) {
-      const view = this.scene.limbViews[limb.id];
+    perchAt(shapeIndex, fraction) {
+      const view = this.scene.woodViews[shapeIndex];
       const { x, y, lean } = pointAt(view.shape.points, fraction);
       const halfWidth = this.scene.widthAt(view, fraction) / 2;
       if (Math.abs(lean) < STEEP_LEAN) {
@@ -1961,15 +1816,252 @@
     }
   };
 
+  // src/view/boughs.js
+  var BOUGH_BARE_PART = 0.15;
+  var MIN_COMMIT_SPACING = 7;
+  var MIN_COMMITS_TO_DIVIDE = 40;
+  var MAX_LEVELS = 3;
+  var COMMITS_PER_SMALL_BOUGH = 12;
+  var MIN_BOUGH_SPACING = 40;
+  var BOUGH_SPACING_SHARE = 0.02;
+  var BOUGH_BASE_LENGTH = 45;
+  var BOUGH_LENGTH_PER_COMMIT = 17;
+  var BOUGH_SAMPLES = 14;
+  var MAX_LENGTH_OF_PARENT = 0.44;
+  var LOWEST_FAN_POSITION = -1.3;
+  var HIGHEST_FAN_POSITION = 2;
+  var LOWEST_SHARE = 0.18;
+  var SMALLEST_PROFILE = 0.22;
+  function needsBoughs(commitCount, length) {
+    return commitCount >= MIN_COMMITS_TO_DIVIDE && length / commitCount < MIN_COMMIT_SPACING;
+  }
+  function crownProfile(height) {
+    const angle = Math.PI * (LOWEST_SHARE + (1 - LOWEST_SHARE) * height);
+    return Math.max(Math.sin(angle) ** 0.7, SMALLEST_PROFILE);
+  }
+  function growBoughs(shapes, parentId, commits, level = 1) {
+    const parent = shapes[parentId];
+    if (level > MAX_LEVELS || !needsBoughs(commits.length, parent.length)) {
+      return;
+    }
+    const spacing = Math.max(MIN_BOUGH_SPACING, parent.length * BOUGH_SPACING_SHARE);
+    const boughCount = Math.min(
+      Math.floor(parent.length / spacing),
+      Math.ceil(commits.length / COMMITS_PER_SMALL_BOUGH)
+    );
+    for (let number = 0; number < boughCount; number++) {
+      const start2 = Math.round(number * commits.length / boughCount);
+      const end = Math.round((number + 1) * commits.length / boughCount);
+      const stretch = commits.slice(start2, end);
+      const bough = createBough(parent, parentId, stretch, number);
+      const boughId = shapes.push(bough) - 1;
+      const placesOnBough = stretch.map(({ commitIndex }, position) => ({
+        commitIndex,
+        fraction: shareAlong(position, stretch.length, BOUGH_BARE_PART)
+      }));
+      growBoughs(shapes, boughId, placesOnBough, level + 1);
+    }
+  }
+  function createBough(parent, parentId, commits, number) {
+    const forkFraction = commits[0].fraction;
+    const name = `${parent.limb.name}:${parentId}:${number}`;
+    const seed = randomFrom(name);
+    const maxLength = parent.length * MAX_LENGTH_OF_PARENT * crownProfile(forkFraction);
+    const wantedLength = BOUGH_BASE_LENGTH + BOUGH_LENGTH_PER_COMMIT * commits.length;
+    const length = Math.min(wantedLength, maxLength) * (0.8 + 0.35 * seed);
+    const fork = {
+      side: number % 2 === 0 ? 1 : -1,
+      fanPosition: LOWEST_FAN_POSITION + (HIGHEST_FAN_POSITION - LOWEST_FAN_POSITION) * forkFraction
+    };
+    return {
+      level: parent.level + 1,
+      limb: parent.limb,
+      commits: commits.map(({ commitIndex }) => commitIndex),
+      isBough: true,
+      points: growLimb(
+        pointAt(parent.points, forkFraction),
+        length,
+        fork,
+        seed,
+        createBends(name, length),
+        BOUGH_SAMPLES
+      ),
+      length,
+      forkFraction,
+      parentId
+    };
+  }
+
+  // src/view/layout.js
+  var DEGREE2 = Math.PI / 180;
+  var TRUNK_BASE_LENGTH = 300;
+  var TRUNK_LENGTH_PER_COMMIT = 55;
+  var TRUNK_LENGTH_EXPONENT = 0.42;
+  var TRUNK_SAMPLES = 80;
+  var TRUNK_BARE_PART = 0.14;
+  var LIMB_BASE_LENGTH = 60;
+  var LIMB_LENGTH_PER_COMMIT = 32;
+  var LIMB_LENGTH_EXPONENT = 0.75;
+  var LIMB_BARE_PART = 0.2;
+  var SPROUT_LENGTH = 34;
+  var MAX_LENGTH_OF_TRUNK = 0.6;
+  var LENGTH_LEFT_PER_LEVEL = 0.8;
+  var SAPLING_DISTANCE = 220;
+  var MAX_ROOTS = 8;
+  var ROOT_LENGTH = 90;
+  var ROOT_LENGTH_SHARE = 0.17;
+  var ROOT_SPREAD = 74 * DEGREE2;
+  var ROOT_SAMPLES = 14;
+  function createLayout(history, limbs) {
+    const trunkLength = TRUNK_BASE_LENGTH + TRUNK_LENGTH_PER_COMMIT * history.commits.length ** TRUNK_LENGTH_EXPONENT;
+    const forks = assignForks(limbs);
+    const hasCrown = needsBoughs(limbs[0].commits.length, trunkLength);
+    const shapes = [];
+    let saplingCount = 0;
+    for (const limb of limbs) {
+      const fork = forks.get(limb);
+      const seed = randomFrom(`${limb.name}:${limb.id}`);
+      let points;
+      let length;
+      let level = 0;
+      if (limb.id === 0) {
+        length = trunkLength;
+        points = growCurve({ x: 0, y: 0 }, length, TRUNK_SAMPLES, trunkLean);
+      } else if (fork.parent === null) {
+        saplingCount++;
+        const side = saplingCount % 2 === 0 ? -1 : 1;
+        const start2 = { x: side * SAPLING_DISTANCE * Math.ceil(saplingCount / 2) * (1 + seed / 4), y: 0 };
+        length = limbLength(limb, seed, trunkLength * MAX_LENGTH_OF_TRUNK);
+        points = growCurve(start2, length, LIMB_SAMPLES, (share) => side * 0.12 * Math.sin(share * 3));
+      } else {
+        const parentShape = shapes[fork.parent.id];
+        const start2 = pointAt(parentShape.points, fork.fraction);
+        level = parentShape.level + 1;
+        const levelShare = LENGTH_LEFT_PER_LEVEL ** (level - 1);
+        const crownShare = hasCrown && level === 1 ? crownProfile(fork.fraction) : 1;
+        const maxLength = trunkLength * MAX_LENGTH_OF_TRUNK * levelShare * crownShare;
+        length = limbLength(limb, seed, maxLength);
+        points = growLimb(start2, length, fork, seed, createBends(`${limb.name}:${limb.id}`, length));
+      }
+      shapes.push({
+        level,
+        limb,
+        commits: limb.commits,
+        isBough: false,
+        points,
+        length,
+        forkFraction: fork.fraction,
+        parentId: fork.parent?.id ?? null
+      });
+    }
+    for (const { limb } of [...shapes]) {
+      growBoughs(shapes, limb.id, ordinaryCommits(history, limb));
+    }
+    const roots = growRoots(history.directories, trunkLength);
+    return { shapes, roots, trunkLength, bounds: findBounds(shapes, roots) };
+  }
+  function ordinaryCommits(history, limb) {
+    return limb.commits.map((commitIndex, position) => ({ commitIndex, fraction: commitFraction(limb, position) })).filter(({ commitIndex }) => history.commits[commitIndex].parents.length <= 1);
+  }
+  function trunkLean(share) {
+    return 0.07 * Math.sin(share * 5.2) + 0.03 * Math.sin(share * 13);
+  }
+  function limbLength(limb, seed, maxLength) {
+    if (limb.commits.length === 0) {
+      return SPROUT_LENGTH;
+    }
+    const length = LIMB_BASE_LENGTH + LIMB_LENGTH_PER_COMMIT * limb.commits.length ** LIMB_LENGTH_EXPONENT;
+    return Math.min(length, maxLength) * (0.88 + 0.24 * seed);
+  }
+  function assignForks(limbs) {
+    const trunk = limbs[0];
+    const forks = /* @__PURE__ */ new Map();
+    const childrenByParent = /* @__PURE__ */ new Map();
+    for (const limb of limbs) {
+      const isTrunk = limb === trunk;
+      const isCut = !isTrunk && limb.parent === null && limb.startsFromMissingParent;
+      const parent = isCut ? trunk : limb.parent;
+      let fraction = 0;
+      if (isCut) {
+        fraction = TRUNK_BARE_PART / 2;
+      } else if (parent) {
+        fraction = commitFraction(parent, parent.commits.indexOf(limb.forkCommit));
+      }
+      const fork = { parent, fraction, side: 1, fanPosition: 0 };
+      forks.set(limb, fork);
+      if (parent) {
+        childrenByParent.set(parent, [...childrenByParent.get(parent) ?? [], fork]);
+      }
+    }
+    for (const [parent, children] of childrenByParent) {
+      children.sort((a, b) => a.fraction - b.fraction);
+      let side = randomFrom(parent.name) < 0.5 ? -1 : 1;
+      let positionInGroup = 0;
+      children.forEach((fork, index) => {
+        const isSameGroup = index > 0 && children[index - 1].fraction === fork.fraction;
+        positionInGroup = isSameGroup ? positionInGroup + 1 : 0;
+        fork.side = side;
+        fork.fanPosition = Math.floor(positionInGroup / 2);
+        side = -side;
+      });
+    }
+    return forks;
+  }
+  function commitFraction(limb, position) {
+    const barePart = limb.id === 0 ? TRUNK_BARE_PART : LIMB_BARE_PART;
+    return shareAlong(position, limb.commits.length, barePart);
+  }
+  function growRoots(directories, trunkLength) {
+    const sorted = [...directories].sort((a, b) => b.fileCount - a.fileCount);
+    const shown = sorted.slice(0, MAX_ROOTS);
+    const others = sorted.slice(MAX_ROOTS);
+    if (others.length > 0) {
+      const fileCount = others.reduce((sum, directory) => sum + directory.fileCount, 0);
+      shown.push({ name: `${others.length} other directories`, fileCount });
+    }
+    if (shown.length === 0) {
+      return [];
+    }
+    const largest = Math.max(...shown.map((directory) => directory.fileCount));
+    const ordered = [];
+    shown.forEach(
+      (directory, index) => index % 2 === 0 ? ordered.push(directory) : ordered.unshift(directory)
+    );
+    return ordered.map((directory, index) => {
+      const share = Math.sqrt(directory.fileCount / largest);
+      const side = ordered.length === 1 ? 0 : index / (ordered.length - 1) * 2 - 1;
+      const length = (ROOT_LENGTH + trunkLength * ROOT_LENGTH_SHARE) * (0.55 + 0.45 * share);
+      const downwards = Math.PI - side * ROOT_SPREAD;
+      const seed = randomFrom(directory.name);
+      const points = growCurve(
+        { x: 0, y: 0 },
+        length,
+        ROOT_SAMPLES,
+        (along) => downwards + 0.35 * Math.sin(along * 7 + seed * 6) * along
+      );
+      return { ...directory, share, points };
+    });
+  }
+  function findBounds(shapes, roots) {
+    const bounds = { left: 0, right: 0, top: 0, bottom: 0 };
+    for (const { points } of [...shapes, ...roots]) {
+      for (const { x, y } of points) {
+        bounds.left = Math.min(bounds.left, x);
+        bounds.right = Math.max(bounds.right, x);
+        bounds.top = Math.min(bounds.top, y);
+        bounds.bottom = Math.max(bounds.bottom, y);
+      }
+    }
+    return bounds;
+  }
+
   // src/view/fruit-painter.js
   var APPLE_RADIUS = 6;
   var PEAR_RADIUS = 6;
-  var MIN_SCREEN_RADIUS = 2.5;
+  var MIN_APPLE_SCREEN_RADIUS = 1.4;
+  var MIN_PEAR_SCREEN_RADIUS = 2.5;
   var APPLE_PLACE = 0.8;
   var SWING = 1.6;
-  function fruitRadius(camera2, radius) {
-    return Math.max(radius, MIN_SCREEN_RADIUS / camera2.scale);
-  }
   function paintStalk(context2, from, radius, swing, theme2) {
     const length = radius * 1.7;
     const center = { x: from.x + Math.sin(swing) * length, y: from.y + Math.cos(swing) * length };
@@ -2035,8 +2127,8 @@
     fillWithEdge(context2, radius, theme2.tag, theme2);
   }
   function paintFruit(context2, camera2, scene2, theme2) {
-    const appleRadius = fruitRadius(camera2, APPLE_RADIUS);
-    const pearRadius = fruitRadius(camera2, PEAR_RADIUS);
+    const appleRadius = Math.max(APPLE_RADIUS, MIN_APPLE_SCREEN_RADIUS / camera2.scale);
+    const pearRadius = Math.max(PEAR_RADIUS, MIN_PEAR_SCREEN_RADIUS / camera2.scale);
     const swingOf = (commitIndex) => scene2.wind.flutterAt(scene2.commitPlaces[commitIndex].seed) * SWING;
     for (const view of scene2.limbViews) {
       const { limb } = view;
@@ -2134,20 +2226,25 @@
       this.commitPlaces = this.placeCommits();
       this.setVisibleCount(history.commits.length);
     }
-    /** The point and leaf direction of each commit. The point on the limb never moves while the tree grows. */
+    /**
+     * The point and leaf direction of each commit. The point never moves while the tree grows.
+     * Boughs come after the limbs they grow from, so a commit ends up on the last and smallest one that has it.
+     */
     placeCommits() {
       const places = new Array(this.history.commits.length);
-      for (const { limb, points, length } of this.layout.shapes) {
-        const roomPerCommit = length / Math.max(limb.commits.length, 1);
+      this.layout.shapes.forEach((shape, shapeIndex) => {
+        const { limb, commits, points, length } = shape;
+        const roomPerCommit = length / Math.max(commits.length, 1);
         const longestTwig = Math.max(LEAF_ROOM * LEAF_LENGTH ** 2 / roomPerCommit - LEAF_LENGTH / 2, 0);
-        limb.commits.forEach((commitIndex, position) => {
-          const fraction = commitFraction(limb, position);
+        commits.forEach((commitIndex, position) => {
+          const fraction = shapeFraction(shape, position);
           const point = pointAt(points, fraction);
           const side = position % 2 === 0 ? 1 : -1;
           const seed = randomFrom(this.history.commits[commitIndex].hash);
-          const isTip = position === limb.commits.length - 1;
+          const isTip = position === commits.length - 1;
           places[commitIndex] = {
             limb,
+            shapeIndex,
             fraction,
             side,
             seed,
@@ -2159,27 +2256,28 @@
             isMerge: this.history.commits[commitIndex].parents.length > 1
           };
         });
-      }
+      });
       return places;
     }
     setVisibleCount(visibleCount) {
       this.visibleCount = visibleCount;
-      this.limbViews = this.layout.shapes.map((shape) => this.createLimbView(shape));
+      this.woodViews = this.layout.shapes.map((shape) => this.createView(shape));
+      this.limbViews = this.woodViews.slice(0, this.limbs.length);
       this.addWeightToParents();
       this.setWidths();
     }
-    createLimbView(shape) {
-      const { limb } = shape;
-      const visibleCommits = countBelow(limb.commits, this.visibleCount);
-      const isSprout = limb.commits.length === 0;
+    createView(shape) {
+      const { limb, commits } = shape;
+      const visibleCommits = countBelow(commits, this.visibleCount);
+      const isSprout = commits.length === 0;
       const isVisible = isSprout ? limb.forkCommit < this.visibleCount : visibleCommits > 0;
-      const isComplete = visibleCommits === limb.commits.length;
+      const isComplete = visibleCommits === commits.length;
       return {
         shape,
         limb,
         isVisible,
         isComplete,
-        endFraction: isComplete ? 1 : commitFraction(limb, visibleCommits - 1),
+        endFraction: isComplete ? 1 : shapeFraction(shape, visibleCommits - 1),
         weight: visibleCommits,
         baseWidth: 0
       };
@@ -2192,10 +2290,10 @@
       }
     }
     setWidths() {
-      for (const view of this.limbViews) {
+      for (const view of this.woodViews) {
         view.baseWidth = LIMB_BASE_WIDTH + LIMB_WIDTH_PER_ROOT_COMMIT * Math.sqrt(view.weight);
         if (view.shape.parentId !== null) {
-          const parentWidth = this.widthAt(this.limbViews[view.shape.parentId], view.shape.forkFraction);
+          const parentWidth = this.widthAt(this.woodViews[view.shape.parentId], view.shape.forkFraction);
           view.baseWidth = Math.min(view.baseWidth, Math.max(parentWidth * MAX_WIDTH_OF_PARENT, TIP_WIDTH));
         }
       }
@@ -2224,7 +2322,7 @@
     barkPoint(commitIndex) {
       const place = this.commitPlaces[commitIndex];
       const { x, y } = this.commitPoint(commitIndex);
-      const halfWidth = this.widthAt(this.limbViews[place.limb.id], place.fraction) / 2;
+      const halfWidth = this.widthAt(this.woodViews[place.shapeIndex], place.fraction) / 2;
       return {
         x: x + Math.cos(place.lean) * place.side * halfWidth,
         y: y + Math.sin(place.lean) * place.side * halfWidth
@@ -2263,6 +2361,9 @@
       return nearest;
     }
   };
+  function shapeFraction(shape, position) {
+    return shape.isBough ? shareAlong(position, shape.commits.length, BOUGH_BARE_PART) : commitFraction(shape.limb, position);
+  }
   function countBelow(sortedNumbers, limit) {
     let low = 0;
     let high = sortedNumbers.length;
@@ -2282,6 +2383,7 @@
   var TWIG_WIDTH = 0.8;
   var MIN_LEAF_SCREEN_LENGTH = 3.2;
   var DIMMED_ALPHA = 0.13;
+  var MIN_LIT_SCREEN_WIDTH = 2;
   var KNOT_RADIUS = 2.6;
   var END_MARK_RADIUS = 4.5;
   var MIN_MARK_SCREEN_RADIUS = 2.5;
@@ -2297,7 +2399,7 @@
     context2.lineJoin = "round";
     paintGround(context2, camera2, size, theme2);
     paintRoots(context2, scene2, theme2);
-    paintLimbs(context2, scene2, theme2, marks2.selectedLimb);
+    paintLimbs(context2, camera2, scene2, theme2, marks2.selectedLimb);
     paintLeaves(context2, camera2, size, scene2, theme2, marks2.author);
     paintEndMarks(context2, camera2, scene2, theme2);
     paintFruit(context2, camera2, scene2, theme2);
@@ -2357,15 +2459,16 @@
     }
     return { points, widths };
   }
-  function paintLimbs(context2, scene2, theme2, selectedLimb) {
-    for (const view of [...scene2.limbViews].reverse()) {
+  function paintLimbs(context2, camera2, scene2, theme2, selectedLimb) {
+    for (const view of [...scene2.woodViews].reverse()) {
       if (!view.isVisible) {
         continue;
       }
       const { points, widths } = limbOutline(scene2, view);
       context2.fillStyle = view.limb === selectedLimb ? theme2.accent : theme2.wood;
       fillTapered(context2, points, widths);
-      if (view.limb !== selectedLimb) {
+      const isWideEnoughForLight = view.baseWidth * camera2.scale > MIN_LIT_SCREEN_WIDTH;
+      if (view.limb !== selectedLimb && isWideEnoughForLight) {
         const litPoints = points.map((point, index) => ({
           ...point,
           x: point.x - Math.cos(point.lean) * widths[index] * 0.2,

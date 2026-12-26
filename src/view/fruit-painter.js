@@ -1,15 +1,13 @@
 /** Fruit: a merged branch bears an apple, and every tagged commit a golden pear. */
 const APPLE_RADIUS = 6;
 const PEAR_RADIUS = 6;
-const MIN_SCREEN_RADIUS = 2.5;
+// Large trees bear hundreds of apples and seen from afar those must not hide the tree. Tags are fewer.
+const MIN_APPLE_SCREEN_RADIUS = 1.4;
+const MIN_PEAR_SCREEN_RADIUS = 2.5;
 // The apple hangs a little before the end of the limb, clear of the leaf and the bud at the tip.
 const APPLE_PLACE = 0.8;
 // Fruit swings on its stalk more than a leaf turns.
 const SWING = 1.6;
-
-function fruitRadius(camera, radius) {
-  return Math.max(radius, MIN_SCREEN_RADIUS / camera.scale);
-}
 
 /** Paints the stalk, turned by the wind, and returns the middle of the fruit that hangs from it. */
 function paintStalk(context, from, radius, swing, theme) {
@@ -82,8 +80,8 @@ function paintPear(context, from, radius, swing, theme) {
 }
 
 export function paintFruit(context, camera, scene, theme) {
-  const appleRadius = fruitRadius(camera, APPLE_RADIUS);
-  const pearRadius = fruitRadius(camera, PEAR_RADIUS);
+  const appleRadius = Math.max(APPLE_RADIUS, MIN_APPLE_SCREEN_RADIUS / camera.scale);
+  const pearRadius = Math.max(PEAR_RADIUS, MIN_PEAR_SCREEN_RADIUS / camera.scale);
   const swingOf = commitIndex => scene.wind.flutterAt(scene.commitPlaces[commitIndex].seed) * SWING;
   for (const view of scene.limbViews) {
     const { limb } = view;
