@@ -55,6 +55,13 @@ folder upload field, which can be slow when the folder is large. The files still
 hour without an access token, and one request brings 100 commits, so a long history is shown only in part. An access
 token raises the limit and opens private repositories. It is sent only to GitHub and is not stored.
 
+**A whole forest.** Write only a GitHub name, or use a link such as https://jiidu.github.io/gitree/?user=jiidu, and
+every public repository of that person or organisation grows as its own tree in the same view. They share one
+timeline, so **Grow** shows in which order the projects were born. Click a tree to open it. Forks are left out, and
+without an access token there is room for about 27 repositories with their newest commits.
+
+![The repositories of one GitHub user as a forest in two rows](docs/forest.png)
+
 ## Limits
 
 - Git does not record which branch a commit was made on. Names of deleted branches come from the merge messages.

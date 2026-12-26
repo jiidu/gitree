@@ -1,4 +1,5 @@
 /** Works out what the tree looks like at one moment of its history: which commits exist and how thick limbs are. */
+import { countBelow } from '../model/sorted-numbers.js';
 import { BOUGH_BARE_PART } from './boughs.js';
 import { pointAt, randomFrom, shareAlong } from './curves.js';
 import { commitFraction } from './layout.js';
@@ -180,19 +181,4 @@ function shapeFraction(shape, position) {
   return shape.isBough
     ? shareAlong(position, shape.commits.length, BOUGH_BARE_PART)
     : commitFraction(shape.limb, position);
-}
-
-/** How many numbers in a sorted list are smaller than the limit. */
-function countBelow(sortedNumbers, limit) {
-  let low = 0;
-  let high = sortedNumbers.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (sortedNumbers[middle] < limit) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-  return low;
 }

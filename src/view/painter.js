@@ -2,13 +2,15 @@
 import { paintBirds } from './bird-painter.js';
 import { paintFruit } from './fruit-painter.js';
 
-import { paintLabels } from './labels.js';
+import { paintLabels, paintTreeName } from './labels.js';
 import { LEAF_LENGTH } from './tree-scene.js';
 
 const LEAF_WIDTH = 8.5;
 const TWIG_WIDTH = 0.8;
 // Zoomed far out, leaves are drawn larger than life so that the foliage does not vanish.
 const MIN_LEAF_SCREEN_LENGTH = 3.2;
+// In a forest seen from afar the names of the trees are enough.
+const FOREST_BRANCH_NAMES_MIN_SCALE = 0.6;
 const DIMMED_ALPHA = 0.13;
 
 // The light on thinner wood than this could not be seen.
@@ -28,16 +30,70 @@ const TAU = Math.PI * 2;
  *   author: name of the only author whose leaves are shown in full colour, or null
  */
 export function paintTree(context, { size, camera, scene, flock, theme, marks, now }) {
-  const pixelRatio = size.pixelRatio;
-  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  context.clearRect(0, 0, size.width, size.height);
+  clear(context, size);
+  useWorldUnits(context, size, camera);
+  paintGround(context, camera, size, theme, 0, Infinity);
+  paintScene(context, { size, camera, scene, flock, theme, marks, now });
+  useScreenUnits(context, size);
+  paintLabels(context, size, camera, scene, theme, marks.selectedLimb);
+}
 
+/** Paints many trees standing in rows. See forest.js for what a forest is. */
+export function paintForest(context, { size, camera, forest, theme, now }) {
+  clear(context, size);
+  useWorldUnits(context, size, camera);
+  const lastRow = forest.rows.at(-1);
+  for (const row of forest.rows) {
+    paintGround(context, camera, size, theme, row.y, row === lastRow ? Infinity : row.groundHeight);
+  }
+
+  const nothingMarked = { hoveredCommit: null, selectedCommit: null, selectedLimb: null, author: null };
+  const treesOnScreen = forest.trees.filter(tree => isTreeOnScreen(tree, camera, size));
+  for (const { x, y, scene, flock } of treesOnScreen) {
+    const treeCamera = camera.shifted(x, y);
+    useWorldUnits(context, size, treeCamera);
+    paintScene(context, { size, camera: treeCamera, scene, flock, theme, marks: nothingMarked, now });
+  }
+
+  useScreenUnits(context, size);
+  for (const tree of treesOnScreen) {
+    const treeCamera = camera.shifted(tree.x, tree.y);
+    if (camera.scale >= FOREST_BRANCH_NAMES_MIN_SCALE) {
+      paintLabels(context, size, treeCamera, tree.scene, theme, null);
+    }
+    paintTreeName(context, treeCamera, tree, theme);
+  }
+}
+
+function isTreeOnScreen(tree, camera, size) {
+  const topLeft = camera.toWorld(0, 0);
+  const bottomRight = camera.toWorld(size.width, size.height);
+  const halfWidth = tree.width / 2;
+  return (
+    tree.x + halfWidth > topLeft.x &&
+    tree.x - halfWidth < bottomRight.x &&
+    tree.y + tree.groundHeight > topLeft.y &&
+    tree.y - tree.height < bottomRight.y
+  );
+}
+
+function clear(context, size) {
+  useScreenUnits(context, size);
+  context.clearRect(0, 0, size.width, size.height);
+}
+
+function useScreenUnits(context, { pixelRatio }) {
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+}
+
+function useWorldUnits(context, { pixelRatio }, camera) {
   const scale = camera.scale * pixelRatio;
   context.setTransform(scale, 0, 0, scale, -camera.x * scale, -camera.y * scale);
   context.lineCap = 'round';
   context.lineJoin = 'round';
+}
 
-  paintGround(context, camera, size, theme);
+function paintScene(context, { size, camera, scene, flock, theme, marks, now }) {
   paintRoots(context, scene, theme);
   paintLimbs(context, camera, scene, theme, marks.selectedLimb);
   paintLeaves(context, camera, size, scene, theme, marks.author);
@@ -46,18 +102,15 @@ export function paintTree(context, { size, camera, scene, flock, theme, marks, n
   paintMergePath(context, camera, scene, theme, marks.selectedLimb);
   paintPointedCommits(context, camera, scene, theme, marks);
   paintBirds(context, camera, scene, flock, theme, now);
-
-  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  paintLabels(context, size, camera, scene, theme, marks.selectedLimb);
 }
 
-function paintGround(context, camera, size, theme) {
-  const left = camera.x;
-  const width = size.width / camera.scale;
-  const bottom = camera.y + size.height / camera.scale;
-  if (bottom > 0) {
+/** Paints the ground from `top` down to the given height, or to the edge of the screen when that comes first. */
+function paintGround(context, camera, size, theme, top, height) {
+  const screenBottom = camera.y + size.height / camera.scale;
+  const visibleHeight = Math.min(height, screenBottom - top);
+  if (visibleHeight > 0) {
     context.fillStyle = theme.ground;
-    context.fillRect(left, 0, width, bottom);
+    context.fillRect(camera.x, top, size.width / camera.scale, visibleHeight);
   }
 }
 

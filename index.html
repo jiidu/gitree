@@ -107,17 +107,19 @@
           </p>
 
           <form id="github-form">
-            <label for="github-address">Or a repository on GitHub</label>
+            <label for="github-address">Or from GitHub</label>
             <div class="row">
               <input
                 id="github-address"
-                placeholder="owner/name"
+                placeholder="name or owner/name"
+                aria-describedby="github-hint"
                 autocomplete="off"
                 spellcheck="false"
                 required
               />
               <button type="submit">Open</button>
             </div>
+            <p id="github-hint" class="hint">A name alone grows a forest of all its public repositories.</p>
             <details>
               <summary>Access token</summary>
               <label for="github-token">
@@ -135,6 +137,8 @@
           <h2 id="repository-name"></h2>
           <p id="summary"></p>
           <p id="notice" class="hint"></p>
+          <button type="button" id="load-whole" hidden>Load everything from GitHub</button>
+          <button type="button" id="back-to-forest" hidden>Back to the forest</button>
         </section>
 
         <section>
@@ -154,12 +158,17 @@
           </p>
         </section>
 
-        <section>
+        <section class="only-forest">
+          <h2>Repositories</h2>
+          <ul id="repositories" class="list"></ul>
+        </section>
+
+        <section class="only-tree">
           <h2>Branches</h2>
           <ul id="branches" class="list"></ul>
         </section>
 
-        <section>
+        <section class="only-tree">
           <h2>Authors</h2>
           <ul id="authors" class="list"></ul>
         </section>
@@ -173,7 +182,8 @@
           </p>
           <p class="hint">
             It opens repositories from your own computer, which are never uploaded anywhere, and public
-            repositories from GitHub.
+            repositories from GitHub. Give only a GitHub name, and all the projects of that person or
+            organisation grow side by side as a forest.
           </p>
           <p class="hint">
             <a href="https://github.com/jiidu/gitree">Source code on GitHub</a><br />

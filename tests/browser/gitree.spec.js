@@ -99,7 +99,7 @@ test('works when index.html is opened as a file', async ({ page }) => {
   await expect(page.locator('#repository-name')).toHaveText('Example tree');
   expect(await page.evaluate(() => typeof window.showDirectoryPicker)).toBe('function');
 
-  await page.getByLabel('Or a repository on GitHub').fill('o/r');
+  await page.getByLabel('Or from GitHub').fill('o/r');
   await page.getByRole('button', { name: 'Open', exact: true }).click();
   await expect(page.locator('#repository-name')).toHaveText('o/r');
   await expect(page.locator('#error')).toBeEmpty();
@@ -189,11 +189,48 @@ test('opens the GitHub repository named in the address', async ({ page }) => {
   await expect(page.locator('#authors .name')).toHaveText(['<b>Ada</b>']);
 });
 
+test('grows a forest of all repositories of a user', async ({ page }) => {
+  const repository = name => ({
+    name,
+    full_name: `o/${name}`,
+    html_url: `https://github.com/o/${name}`,
+    default_branch: 'main',
+    owner: { login: 'o' },
+    fork: name === 'copied',
+    size: 1,
+  });
+  await page.route('https://api.github.com/**', answerAsGithub);
+  await page.route('https://api.github.com/users/o/repos**', route =>
+    route.fulfill({ json: ['first', 'second', 'copied', 'third'].map(repository) })
+  );
+
+  await page.goto('/');
+  await page.getByLabel('Or from GitHub').fill('o');
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(page.locator('#repositories .name')).toHaveText(['first', 'second', 'third']);
+  await expect(page.locator('#summary')).toContainText('3 repositories, 6 commits');
+  await expect(page.locator('#notice')).toHaveText('Forks are left out.');
+  await expect(page.locator('#branches')).toBeHidden();
+  await expect(page).toHaveURL(/\?user=o$/);
+
+  // A tree can be opened from the picture, and the way back does not load anything again.
+  const { x, y } = await findCommitOnScreen(page);
+  const name = await page.locator('#tooltip strong').textContent();
+  await page.mouse.click(x, y);
+  await expect(page.locator('#repository-name')).toHaveText(`o/${name}`);
+  await expect(page.locator('#branches')).toBeVisible();
+  await page.unrouteAll();
+  await page.getByRole('button', { name: 'Back to the forest' }).click();
+  await expect(page.locator('#repository-name')).toHaveText('o');
+  await page.getByRole('slider', { name: 'Moment in history' }).fill('1');
+  await expect(page.locator('#moment-label')).toHaveText('2 Jan 2024, commit 1');
+});
+
 test('tells what is wrong and keeps the old tree', async ({ page }) => {
   await page.route('https://api.github.com/**', route => route.fulfill({ status: 404, json: {} }));
   await page.goto('/');
-  await page.getByLabel('Or a repository on GitHub').fill('nobody/nothing');
+  await page.getByLabel('Or from GitHub').fill('nobody/nothing');
   await page.getByRole('button', { name: 'Open', exact: true }).click();
-  await expect(page.locator('#error')).toContainText('no public repository');
+  await expect(page.locator('#error')).toContainText('nothing public');
   await expect(page.locator('#repository-name')).toHaveText('Example tree');
 });

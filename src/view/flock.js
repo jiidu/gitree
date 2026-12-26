@@ -4,7 +4,7 @@
  */
 import { pointAt } from './curves.js';
 
-const MAX_BIRDS = 5;
+const DEFAULT_MAX_BIRDS = 5;
 
 // Distances and speeds are shares of the trunk's length, so that birds behave alike in trees of all sizes.
 const PERCH_SPACING = 0.045;
@@ -20,7 +20,8 @@ const STEEP_LEAN = 0.4;
 const SLIDE_STEP = 0.04;
 
 export class Flock {
-  constructor(scene, random = Math.random) {
+  constructor(scene, { maxBirds = DEFAULT_MAX_BIRDS, random = Math.random } = {}) {
+    this.maxBirds = maxBirds;
     this.scene = scene;
     this.random = random;
     this.size = scene.layout.trunkLength;
@@ -47,7 +48,7 @@ export class Flock {
   /** The latest commit of each of the authors who committed last, newest first. */
   findNewestCommits() {
     const newestCommits = new Map();
-    for (let index = this.scene.visibleCount - 1; index >= 0 && newestCommits.size < MAX_BIRDS; index--) {
+    for (let index = this.scene.visibleCount - 1; index >= 0 && newestCommits.size < this.maxBirds; index--) {
       const { author } = this.scene.history.commits[index];
       if (!newestCommits.has(author)) {
         newestCommits.set(author, index);

@@ -103,237 +103,6 @@
     };
   }
 
-  // src/model/history.js
-  function createHistory(source) {
-    const commits = sortParentsFirst(source.commits);
-    const indexByHash = new Map(commits.map((commit, index) => [commit.hash, index]));
-    const indexedCommits = commits.map((commit) => ({
-      ...commit,
-      // Null marks a parent that was not loaded; its place matters because the first parent is special.
-      parentIndexes: commit.parents.map((hash) => indexByHash.get(hash) ?? null)
-    }));
-    const refs = source.refs.filter((ref) => indexByHash.has(ref.hash)).map((ref) => ({ ...ref, commitIndex: indexByHash.get(ref.hash) }));
-    return { ...source, commits: indexedCommits, refs, headIndex: indexByHash.get(source.headHash) ?? null };
-  }
-  function sortParentsFirst(commits) {
-    const byHash = new Map(commits.map((commit) => [commit.hash, commit]));
-    const placed = /* @__PURE__ */ new Map();
-    for (const start2 of commits) {
-      const stack = [start2];
-      while (stack.length > 0) {
-        const commit = stack.at(-1);
-        const parents = commit.parents.map((hash) => byHash.get(hash)).filter(Boolean);
-        const waiting = parents.filter((parent) => !placed.has(parent.hash));
-        if (placed.has(commit.hash)) {
-          stack.pop();
-        } else if (waiting.length > 0) {
-          stack.push(...waiting);
-        } else {
-          const parentTimes = parents.map((parent) => placed.get(parent.hash).time);
-          placed.set(commit.hash, { time: Math.max(commit.time, ...parentTimes), order: placed.size });
-          stack.pop();
-        }
-      }
-    }
-    return [...commits].sort((a, b) => {
-      const placeA = placed.get(a.hash);
-      const placeB = placed.get(b.hash);
-      return placeA.time - placeB.time || placeA.order - placeB.order;
-    });
-  }
-
-  // src/model/merge-message.js
-  var PULL_REQUEST = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)/;
-  var QUOTED_NAMES = /'([^']+)'/g;
-  function parseMergeSubject(subject, mergedParentNumber = 0) {
-    const pullRequest = subject.match(PULL_REQUEST);
-    if (pullRequest) {
-      return { name: pullRequest[2], pullRequest: Number(pullRequest[1]) };
-    }
-    if (subject.startsWith("Merge ")) {
-      const sourcePart = subject.replace(/ into .*$/, "");
-      const names = [...sourcePart.matchAll(QUOTED_NAMES)].map((match) => match[1]);
-      const name = names[mergedParentNumber];
-      if (name) {
-        const isRemote = subject.startsWith("Merge remote-tracking");
-        return { name: isRemote ? name.slice(name.indexOf("/") + 1) : name, pullRequest: null };
-      }
-    }
-    return { name: null, pullRequest: null };
-  }
-
-  // src/model/limbs.js
-  var LimbState = Object.freeze({
-    LIVE: "live",
-    MERGED: "merged",
-    STALE: "stale"
-  });
-  var STALE_AFTER_DAYS = 90;
-  var SECONDS_PER_DAY = 24 * 60 * 60;
-  var LONG_LIVED_NAMES = ["dev", "develop", "development", "next", "staging"];
-  var UNNAMED_BRANCH = "unnamed branch";
-  function buildLimbs(history) {
-    const builder = new LimbBuilder(history);
-    builder.growFromRefs();
-    builder.growFromMerges();
-    builder.growFromTags();
-    builder.attachRefs();
-    builder.recordMerges();
-    builder.setStates();
-    builder.renameTrunkCopies();
-    return builder.limbs;
-  }
-  var LimbBuilder = class {
-    constructor(history) {
-      this.history = history;
-      this.commits = history.commits;
-      this.limbs = [];
-      this.limbOfCommit = new Array(this.commits.length).fill(null);
-    }
-    createLimb(name, forkCommit, commits) {
-      const parent = forkCommit === null ? null : this.limbOfCommit[forkCommit];
-      const limb = {
-        id: this.limbs.length,
-        name,
-        parent,
-        forkCommit,
-        startsFromMissingParent: false,
-        commits,
-        branchNames: [],
-        tagsByCommit: /* @__PURE__ */ new Map(),
-        mergeCommit: null,
-        pullRequest: null,
-        state: LimbState.LIVE
-      };
-      this.limbs.push(limb);
-      return limb;
-    }
-    /**
-     * Follows first parents from the tip until a commit that already belongs to some limb.
-     * Returns the commits that got a limb now.
-     */
-    claimCommits(name, tip) {
-      const claimed = [];
-      let commit = tip;
-      while (commit !== null && this.limbOfCommit[commit] === null) {
-        claimed.push(commit);
-        commit = this.commits[commit].parentIndexes[0] ?? null;
-      }
-      if (claimed.length === 0) {
-        return claimed;
-      }
-      claimed.reverse();
-      const parent = commit === null ? null : this.limbOfCommit[commit];
-      const continuesParent = parent?.name === name && parent.commits.at(-1) === commit;
-      const limb = continuesParent ? parent : this.createLimb(name, commit, []);
-      if (!continuesParent) {
-        limb.startsFromMissingParent = commit === null && this.commits[claimed[0]].parents.length > 0;
-      }
-      for (const claimedCommit of claimed) {
-        limb.commits.push(claimedCommit);
-        this.limbOfCommit[claimedCommit] = limb;
-      }
-      return claimed;
-    }
-    /**
-     * The order decides which limb gets the commits that several branches share: first the trunk, then the
-     * long-lived branches, then everything that was merged into those, and only then the other branches.
-     */
-    growFromRefs() {
-      const { refs, defaultBranch, headIndex } = this.history;
-      const branches = refs.filter((ref) => ref.kind === "branch").sort((a, b) => a.commitIndex - b.commitIndex);
-      const isTrunk = (ref) => ref.name === defaultBranch;
-      const isLongLived = (ref) => LONG_LIVED_NAMES.includes(ref.name);
-      const claimAll = (chosenRefs) => chosenRefs.forEach((ref) => this.claimCommits(ref.name, ref.commitIndex));
-      claimAll(branches.filter(isTrunk).reverse());
-      claimAll(branches.filter(isLongLived));
-      this.growFromMerges();
-      claimAll(branches);
-      if (headIndex !== null) {
-        this.claimCommits("HEAD", headIndex);
-      }
-    }
-    /** Branches that were merged and deleted live on as the second parents of merge commits. */
-    growFromMerges() {
-      const queue = this.limbs.flatMap((limb) => limb.commits);
-      for (const mergeCommit of queue) {
-        const { parentIndexes, subject } = this.commits[mergeCommit];
-        parentIndexes.slice(1).forEach((tip, mergedParentNumber) => {
-          if (tip === null || this.limbOfCommit[tip] !== null) {
-            return;
-          }
-          const name = parseMergeSubject(subject, mergedParentNumber).name ?? this.findBranchNameAt(tip);
-          queue.push(...this.claimCommits(name ?? UNNAMED_BRANCH, tip));
-        });
-      }
-    }
-    findBranchNameAt(commitIndex) {
-      const ref = this.history.refs.find(
-        (candidate) => candidate.kind === "branch" && candidate.commitIndex === commitIndex
-      );
-      return ref?.name ?? null;
-    }
-    growFromTags() {
-      for (const ref of this.history.refs) {
-        if (ref.kind === "tag" && this.limbOfCommit[ref.commitIndex] === null) {
-          this.claimCommits(ref.name, ref.commitIndex);
-          this.growFromMerges();
-        }
-      }
-    }
-    attachRefs() {
-      for (const ref of this.history.refs) {
-        const limb = this.limbOfCommit[ref.commitIndex];
-        if (ref.kind === "tag") {
-          const names = limb.tagsByCommit.get(ref.commitIndex) ?? [];
-          limb.tagsByCommit.set(ref.commitIndex, [...names, ref.name]);
-        } else if (limb.name === ref.name) {
-          limb.branchNames = [ref.name];
-        } else {
-          const sprout = this.createLimb(ref.name, ref.commitIndex, []);
-          sprout.branchNames = [ref.name];
-        }
-      }
-    }
-    recordMerges() {
-      this.commits.forEach((commit, commitIndex) => {
-        commit.parentIndexes.slice(1).forEach((tip, mergedParentNumber) => {
-          const limb = tip === null ? null : this.limbOfCommit[tip];
-          const isTip = limb?.commits.at(-1) === tip;
-          if (limb?.id > 0 && isTip && limb.mergeCommit === null) {
-            limb.mergeCommit = commitIndex;
-            limb.pullRequest = parseMergeSubject(commit.subject, mergedParentNumber).pullRequest;
-          }
-        });
-      });
-    }
-    setStates() {
-      const newestTime = this.commits.at(-1).time;
-      for (const limb of this.limbs) {
-        const isTrunk = limb.id === 0;
-        const isSprout = limb.commits.length === 0;
-        const lastTime = isSprout ? newestTime : this.commits[limb.commits.at(-1)].time;
-        const ageInDays = (newestTime - lastTime) / SECONDS_PER_DAY;
-        if (isTrunk) {
-          limb.state = LimbState.LIVE;
-        } else if (isSprout || limb.mergeCommit !== null) {
-          limb.state = LimbState.MERGED;
-        } else {
-          limb.state = ageInDays > STALE_AFTER_DAYS ? LimbState.STALE : LimbState.LIVE;
-        }
-      }
-    }
-    /** After a rewritten history the local and the remote main can both exist with different commits. */
-    renameTrunkCopies() {
-      const [trunk, ...others] = this.limbs;
-      for (const limb of others) {
-        if (limb.name === trunk.name && limb.branchNames.length > 0) {
-          limb.name = `${limb.name} (diverged copy)`;
-        }
-      }
-    }
-  };
-
   // src/sources/folder.js
   var EMPTY_LISTING = { files: [], folders: [] };
   function splitPath(path) {
@@ -422,6 +191,70 @@
       readFile: (child) => folder.readFile(`${path}/${child}`),
       list: (child) => folder.list(`${path}/${child}`)
     };
+  }
+
+  // src/sources/github-client.js
+  var API_ROOT = "https://api.github.com";
+  var PAGE_SIZE = 100;
+  var GithubError = class extends Error {
+    constructor(response) {
+      super(explainFailure(response));
+      this.status = response.status;
+    }
+  };
+  var GithubClient = class {
+    constructor(token, requestBudget) {
+      this.headers = { Accept: "application/vnd.github+json" };
+      if (token) {
+        this.headers.Authorization = `Bearer ${token}`;
+      }
+      this.remainingRequests = requestBudget;
+    }
+    async get(path) {
+      this.remainingRequests--;
+      let response;
+      try {
+        response = await fetch(API_ROOT + path, { headers: this.headers });
+      } catch {
+        throw new Error("Could not reach GitHub. Check the network connection and try again.");
+      }
+      if (!response.ok) {
+        throw new GithubError(response);
+      }
+      const requestsLeftThisHour = Number(response.headers.get("x-ratelimit-remaining") ?? Infinity);
+      this.remainingRequests = Math.min(this.remainingRequests, requestsLeftThisHour);
+      return { data: await response.json(), lastPage: parseLastPage(response.headers.get("link")) };
+    }
+    async getAllPages(path) {
+      const pagePath = (page) => `${path}?per_page=${PAGE_SIZE}&page=${page}`;
+      const first = await this.get(pagePath(1));
+      const items = [...first.data];
+      for (let page = 2; page <= first.lastPage && this.remainingRequests > 0; page++) {
+        items.push(...(await this.get(pagePath(page))).data);
+      }
+      return items;
+    }
+  };
+  function explainFailure(response) {
+    if (response.status === 401) {
+      return "GitHub did not accept the access token.";
+    }
+    if (response.status === 404) {
+      return "GitHub has nothing public with that name. A private repository needs an access token.";
+    }
+    if (response.status === 409) {
+      return "This repository has no commits yet.";
+    }
+    if (response.headers.get("x-ratelimit-remaining") === "0") {
+      const resetTime = new Date(Number(response.headers.get("x-ratelimit-reset")) * 1e3);
+      const clock = resetTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return `GitHub's hourly request limit is used up. Try again after ${clock}, or add an access token.`;
+    }
+    return `GitHub answered with an error (${response.status}). Try again in a moment.`;
+  }
+  function parseLastPage(linkHeader) {
+    const match = linkHeader?.match(/[?&]page=(\d+)[^>]*>; rel="last"/);
+    return match ? Number(match[1]) : 1;
   }
 
   // src/sources/inflate.js
@@ -696,101 +529,9 @@
     return entries;
   }
 
-  // src/sources/github-repository.js
-  var API_ROOT = "https://api.github.com";
-  var PAGE_SIZE = 100;
+  // src/sources/github-commits.js
   var PARALLEL_REQUESTS = 6;
-  var ANONYMOUS_REQUEST_BUDGET = 40;
-  var TOKEN_REQUEST_BUDGET = 400;
   var MAIN_BRANCH_SHARE = 0.7;
-  function parseRepositoryAddress(input) {
-    const match = input.trim().match(
-      /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|git@github\.com:)?([\w-]+)\/([\w.-]+?)(?:\.git)?(?:[/?#].*)?$/
-    );
-    return match ? { owner: match[1], name: match[2] } : null;
-  }
-  async function readGithubRepository({ owner, name }, token, onProgress = () => {
-  }) {
-    const client = new GithubClient(token);
-    const root = `/repos/${owner}/${name}`;
-    onProgress("Asking GitHub about the repository…");
-    const { data: repository } = await client.get(root);
-    const defaultBranch = repository.default_branch;
-    const branches = await client.getAllPages(`${root}/branches`);
-    const { data: tags } = await client.get(`${root}/tags?per_page=${PAGE_SIZE}`);
-    const tree = await client.get(`${root}/git/trees/${encodeURIComponent(defaultBranch)}?recursive=1`);
-    const loader = new CommitLoader(client, root, onProgress);
-    const isMainComplete = await loader.loadMainBranch(defaultBranch);
-    const skippedBranches = await loader.loadOtherBranches(branches, isMainComplete);
-    const refs = [
-      ...branches.map((branch) => ({ name: branch.name, hash: branch.commit.sha, kind: "branch" })),
-      ...tags.map((tag) => ({ name: tag.name, hash: tag.commit.sha, kind: "tag" }))
-    ].filter((ref) => loader.commits.has(ref.hash));
-    return {
-      name: repository.full_name,
-      url: repository.html_url,
-      commits: [...loader.commits.values()],
-      refs,
-      defaultBranch,
-      headHash: branches.find((branch) => branch.name === defaultBranch)?.commit.sha ?? null,
-      directories: countFilesByDirectory(tree.data.tree),
-      notices: describeGaps({ isMainComplete, skippedBranches, hasToken: Boolean(token) })
-    };
-  }
-  var GithubClient = class {
-    constructor(token) {
-      this.headers = { Accept: "application/vnd.github+json" };
-      if (token) {
-        this.headers.Authorization = `Bearer ${token}`;
-      }
-      this.remainingRequests = token ? TOKEN_REQUEST_BUDGET : ANONYMOUS_REQUEST_BUDGET;
-    }
-    async get(path) {
-      this.remainingRequests--;
-      let response;
-      try {
-        response = await fetch(API_ROOT + path, { headers: this.headers });
-      } catch {
-        throw new Error("Could not reach GitHub. Check the network connection and try again.");
-      }
-      if (!response.ok) {
-        throw new Error(explainFailure(response));
-      }
-      const requestsLeftThisHour = Number(response.headers.get("x-ratelimit-remaining") ?? Infinity);
-      this.remainingRequests = Math.min(this.remainingRequests, requestsLeftThisHour);
-      return { data: await response.json(), lastPage: parseLastPage(response.headers.get("link")) };
-    }
-    async getAllPages(path) {
-      const pagePath = (page) => `${path}?per_page=${PAGE_SIZE}&page=${page}`;
-      const first = await this.get(pagePath(1));
-      const items = [...first.data];
-      for (let page = 2; page <= first.lastPage && this.remainingRequests > 0; page++) {
-        items.push(...(await this.get(pagePath(page))).data);
-      }
-      return items;
-    }
-  };
-  function explainFailure(response) {
-    if (response.status === 401) {
-      return "GitHub did not accept the access token.";
-    }
-    if (response.status === 404) {
-      return "GitHub has no public repository with that name. A private one needs an access token.";
-    }
-    if (response.status === 409) {
-      return "This repository has no commits yet.";
-    }
-    if (response.headers.get("x-ratelimit-remaining") === "0") {
-      const resetTime = new Date(Number(response.headers.get("x-ratelimit-reset")) * 1e3);
-      const clock = resetTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      return `GitHub's hourly request limit is used up. Try again after ${clock}, or add an access token.`;
-    }
-    return `GitHub answered with an error (${response.status}). Try again in a moment.`;
-  }
-  function parseLastPage(linkHeader) {
-    const match = linkHeader?.match(/[?&]page=(\d+)[^>]*>; rel="last"/);
-    return match ? Number(match[1]) : 1;
-  }
   var CommitLoader = class {
     constructor(client, root, onProgress) {
       this.client = client;
@@ -859,6 +600,49 @@
       subject: firstLine(item.commit.message)
     };
   }
+
+  // src/sources/github-repository.js
+  var ANONYMOUS_REQUEST_BUDGET = 40;
+  var TOKEN_REQUEST_BUDGET = 400;
+  function parseRepositoryAddress(input) {
+    const match = input.trim().match(
+      /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|git@github\.com:)?([\w-]+)\/([\w.-]+?)(?:\.git)?(?:[/?#].*)?$/
+    );
+    return match ? { owner: match[1], name: match[2] } : null;
+  }
+  async function readGithubRepository({ owner, name }, token, onProgress = () => {
+  }) {
+    const client = new GithubClient(token, token ? TOKEN_REQUEST_BUDGET : ANONYMOUS_REQUEST_BUDGET);
+    const root = `/repos/${owner}/${name}`;
+    onProgress("Asking GitHub about the repository…");
+    const { data: repository } = await client.get(root);
+    const defaultBranch = repository.default_branch;
+    const branches = await client.getAllPages(`${root}/branches`);
+    const { data: tags } = await client.get(`${root}/tags?per_page=${PAGE_SIZE}`);
+    const tree = await client.get(`${root}/git/trees/${encodeURIComponent(defaultBranch)}?recursive=1`);
+    const loader = new CommitLoader(client, root, onProgress);
+    const isMainComplete = await loader.loadMainBranch(defaultBranch);
+    const skippedBranches = await loader.loadOtherBranches(branches, isMainComplete);
+    return {
+      name: repository.full_name,
+      url: repository.html_url,
+      commits: [...loader.commits.values()],
+      refs: createRefs(branches, tags, loader.commits),
+      defaultBranch,
+      headHash: findTip(branches, defaultBranch),
+      directories: countFilesByDirectory(tree.data.tree),
+      notices: describeGaps({ isMainComplete, skippedBranches, hasToken: Boolean(token) })
+    };
+  }
+  function createRefs(branches, tags, commits) {
+    return [
+      ...branches.map((branch) => ({ name: branch.name, hash: branch.commit.sha, kind: "branch" })),
+      ...tags.map((tag) => ({ name: tag.name, hash: tag.commit.sha, kind: "tag" }))
+    ].filter((ref) => commits.has(ref.hash));
+  }
+  function findTip(branches, name) {
+    return branches.find((branch) => branch.name === name)?.commit.sha ?? null;
+  }
   function countFilesByDirectory(treeEntries) {
     const counts = /* @__PURE__ */ new Map();
     for (const entry of treeEntries) {
@@ -881,6 +665,141 @@
     if (gaps.length > 0) {
       const advice = hasToken ? "a local clone" : "an access token or a local clone";
       gaps.push(`GitHub limits how much can be loaded at once; use ${advice} to see more.`);
+    }
+    return gaps;
+  }
+
+  // src/sources/github-user.js
+  var ANONYMOUS_REQUEST_BUDGET2 = 55;
+  var TOKEN_REQUEST_BUDGET2 = 600;
+  var REQUESTS_PER_REPOSITORY = 2;
+  var REQUESTS_TO_KEEP = 8;
+  var EXTRA_BRANCHES_PER_REPOSITORY = 2;
+  var PARALLEL_REPOSITORIES = 6;
+  var STATUS_EMPTY_REPOSITORY = 409;
+  function parseUserName(input) {
+    const match = input.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|@)?([a-z\d](?:[a-z\d-]*[a-z\d])?)\/?$/i);
+    return match ? match[1] : null;
+  }
+  async function readGithubUser(userName, token, onProgress = () => {
+  }) {
+    const client = new GithubClient(token, token ? TOKEN_REQUEST_BUDGET2 : ANONYMOUS_REQUEST_BUDGET2);
+    onProgress("Asking GitHub about the repositories…");
+    const { data: listed } = await client.get(`/users/${userName}/repos?per_page=${PAGE_SIZE}&sort=pushed`);
+    const own = listed.filter((repository) => !repository.fork && repository.size > 0);
+    if (own.length === 0) {
+      throw new Error(`${userName} has no public repositories of their own with commits.`);
+    }
+    const affordable = Math.max(1, Math.floor(client.remainingRequests / REQUESTS_PER_REPOSITORY));
+    const chosen = own.slice(0, affordable);
+    const { plots, failure } = await loadNewestCommits(client, chosen, onProgress);
+    if (plots.length === 0) {
+      throw failure ?? new Error(`The repositories of ${userName} have no commits yet.`);
+    }
+    if (!failure) {
+      await loadMoreHistory(client, plots, onProgress);
+    }
+    return {
+      name: listed[0].owner.login,
+      repositories: plots.map(toSource),
+      notices: describeGaps2({
+        forkCount: listed.filter((repository) => repository.fork).length,
+        leftOutCount: own.length - chosen.length,
+        isCut: plots.some((plot) => plot.loadedPages < plot.lastPage),
+        failure
+      })
+    };
+  }
+  async function forEachInParallel(items, task) {
+    let next = 0;
+    const work = async () => {
+      while (next < items.length) {
+        await task(items[next++]);
+      }
+    };
+    await Promise.all(Array.from({ length: PARALLEL_REPOSITORIES }, work));
+  }
+  async function loadNewestCommits(client, repositories, onProgress) {
+    const plots = [];
+    let failure = null;
+    let finished = 0;
+    await forEachInParallel(repositories, async (repository) => {
+      if (failure) {
+        return;
+      }
+      try {
+        const root = `/repos/${repository.full_name}`;
+        const loader = new CommitLoader(client, root, () => {
+        });
+        const { lastPage } = await loader.loadPage(repository.default_branch, 1);
+        const { data: branches } = await client.get(`${root}/branches?per_page=${PAGE_SIZE}`);
+        plots.push({ repository, loader, branches, lastPage, loadedPages: 1 });
+      } catch (error) {
+        if (error.status !== STATUS_EMPTY_REPOSITORY) {
+          failure = error;
+        }
+      }
+      finished++;
+      onProgress(`Planting trees: ${finished} of ${repositories.length}`);
+    });
+    plots.sort((a, b) => repositories.indexOf(a.repository) - repositories.indexOf(b.repository));
+    return { plots, failure };
+  }
+  async function loadMoreHistory(client, plots, onProgress) {
+    const canContinue = () => client.remainingRequests > REQUESTS_TO_KEEP;
+    try {
+      await forEachInParallel(plots, async ({ loader, branches }) => {
+        const missing = branches.filter((branch) => !loader.commits.has(branch.commit.sha));
+        for (const branch of missing.slice(0, EXTRA_BRANCHES_PER_REPOSITORY)) {
+          if (canContinue()) {
+            await loader.loadPage(branch.name, 1);
+          }
+        }
+      });
+      let unfinished = plots.filter((plot) => plot.loadedPages < plot.lastPage);
+      while (unfinished.length > 0 && canContinue()) {
+        onProgress("Reading older commits…");
+        await forEachInParallel(unfinished, async (plot) => {
+          if (canContinue()) {
+            await plot.loader.loadPage(plot.repository.default_branch, plot.loadedPages + 1);
+            plot.loadedPages++;
+          }
+        });
+        unfinished = unfinished.filter((plot) => plot.loadedPages < plot.lastPage);
+      }
+    } catch (error) {
+      console.warn("Older history was not loaded:", error);
+    }
+  }
+  function toSource({ repository, loader, branches, loadedPages, lastPage }) {
+    const isCut = loadedPages < lastPage;
+    return {
+      name: repository.full_name,
+      shortName: repository.name,
+      url: repository.html_url,
+      commits: [...loader.commits.values()],
+      refs: createRefs(branches, [], loader.commits),
+      defaultBranch: repository.default_branch,
+      headHash: findTip(branches, repository.default_branch),
+      directories: [],
+      notices: [
+        isCut ? "Only the newest commits are here, without tags and directories." : "Tags and directories are not loaded in a forest."
+      ]
+    };
+  }
+  function describeGaps2({ forkCount, leftOutCount, isCut, failure }) {
+    const gaps = [];
+    if (forkCount > 0) {
+      gaps.push("Forks are left out.");
+    }
+    if (leftOutCount > 0) {
+      gaps.push(`${leftOutCount} of the least recently updated repositories did not fit into GitHub's limits.`);
+    }
+    if (isCut) {
+      gaps.push("Long histories show only their newest commits.");
+    }
+    if (failure) {
+      gaps.push(`Loading stopped early. ${failure.message}`);
     }
     return gaps;
   }
@@ -1136,6 +1055,26 @@
       context2.fillText(label.text, box.left + PADDING, label.y);
     }
   }
+  function paintTreeName(context2, camera2, tree, theme2) {
+    const { x, y } = camera2.toScreen(0, 0);
+    context2.font = `600 ${FONT_SIZE}px ${theme2.font}`;
+    context2.textBaseline = "middle";
+    context2.textAlign = "center";
+    context2.fillStyle = theme2.ink;
+    const text = cutToWidth(context2, tree.name, tree.width * camera2.scale - PADDING);
+    context2.fillText(text, x, y + DISTANCE + PADDING);
+    context2.textAlign = "start";
+  }
+  function cutToWidth(context2, text, maxWidth) {
+    if (context2.measureText(text).width <= maxWidth) {
+      return text;
+    }
+    let length = text.length - 1;
+    while (length > 1 && context2.measureText(`${text.slice(0, length)}…`).width > maxWidth) {
+      length--;
+    }
+    return `${text.slice(0, length)}…`;
+  }
   function findBox(label, textWidth, screenWidth) {
     const width = textWidth + PADDING * 2;
     const wantedLeft = label.side === 0 ? label.x - width / 2 : label.side > 0 ? label.x : label.x - width;
@@ -1222,6 +1161,198 @@
     return `${formatNumber(number)} ${number === 1 ? singular : plural}`;
   }
 
+  // src/model/merge-message.js
+  var PULL_REQUEST = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)/;
+  var QUOTED_NAMES = /'([^']+)'/g;
+  function parseMergeSubject(subject, mergedParentNumber = 0) {
+    const pullRequest = subject.match(PULL_REQUEST);
+    if (pullRequest) {
+      return { name: pullRequest[2], pullRequest: Number(pullRequest[1]) };
+    }
+    if (subject.startsWith("Merge ")) {
+      const sourcePart = subject.replace(/ into .*$/, "");
+      const names = [...sourcePart.matchAll(QUOTED_NAMES)].map((match) => match[1]);
+      const name = names[mergedParentNumber];
+      if (name) {
+        const isRemote = subject.startsWith("Merge remote-tracking");
+        return { name: isRemote ? name.slice(name.indexOf("/") + 1) : name, pullRequest: null };
+      }
+    }
+    return { name: null, pullRequest: null };
+  }
+
+  // src/model/limbs.js
+  var LimbState = Object.freeze({
+    LIVE: "live",
+    MERGED: "merged",
+    STALE: "stale"
+  });
+  var STALE_AFTER_DAYS = 90;
+  var SECONDS_PER_DAY = 24 * 60 * 60;
+  var LONG_LIVED_NAMES = ["dev", "develop", "development", "next", "staging"];
+  var UNNAMED_BRANCH = "unnamed branch";
+  function buildLimbs(history) {
+    const builder = new LimbBuilder(history);
+    builder.growFromRefs();
+    builder.growFromMerges();
+    builder.growFromTags();
+    builder.attachRefs();
+    builder.recordMerges();
+    builder.setStates();
+    builder.renameTrunkCopies();
+    return builder.limbs;
+  }
+  var LimbBuilder = class {
+    constructor(history) {
+      this.history = history;
+      this.commits = history.commits;
+      this.limbs = [];
+      this.limbOfCommit = new Array(this.commits.length).fill(null);
+    }
+    createLimb(name, forkCommit, commits) {
+      const parent = forkCommit === null ? null : this.limbOfCommit[forkCommit];
+      const limb = {
+        id: this.limbs.length,
+        name,
+        parent,
+        forkCommit,
+        startsFromMissingParent: false,
+        commits,
+        branchNames: [],
+        tagsByCommit: /* @__PURE__ */ new Map(),
+        mergeCommit: null,
+        pullRequest: null,
+        state: LimbState.LIVE
+      };
+      this.limbs.push(limb);
+      return limb;
+    }
+    /**
+     * Follows first parents from the tip until a commit that already belongs to some limb.
+     * Returns the commits that got a limb now.
+     */
+    claimCommits(name, tip) {
+      const claimed = [];
+      let commit = tip;
+      while (commit !== null && this.limbOfCommit[commit] === null) {
+        claimed.push(commit);
+        commit = this.commits[commit].parentIndexes[0] ?? null;
+      }
+      if (claimed.length === 0) {
+        return claimed;
+      }
+      claimed.reverse();
+      const parent = commit === null ? null : this.limbOfCommit[commit];
+      const continuesParent = parent?.name === name && parent.commits.at(-1) === commit;
+      const limb = continuesParent ? parent : this.createLimb(name, commit, []);
+      if (!continuesParent) {
+        limb.startsFromMissingParent = commit === null && this.commits[claimed[0]].parents.length > 0;
+      }
+      for (const claimedCommit of claimed) {
+        limb.commits.push(claimedCommit);
+        this.limbOfCommit[claimedCommit] = limb;
+      }
+      return claimed;
+    }
+    /**
+     * The order decides which limb gets the commits that several branches share: first the trunk, then the
+     * long-lived branches, then everything that was merged into those, and only then the other branches.
+     */
+    growFromRefs() {
+      const { refs, defaultBranch, headIndex } = this.history;
+      const branches = refs.filter((ref) => ref.kind === "branch").sort((a, b) => a.commitIndex - b.commitIndex);
+      const isTrunk = (ref) => ref.name === defaultBranch;
+      const isLongLived = (ref) => LONG_LIVED_NAMES.includes(ref.name);
+      const claimAll = (chosenRefs) => chosenRefs.forEach((ref) => this.claimCommits(ref.name, ref.commitIndex));
+      claimAll(branches.filter(isTrunk).reverse());
+      claimAll(branches.filter(isLongLived));
+      this.growFromMerges();
+      claimAll(branches);
+      if (headIndex !== null) {
+        this.claimCommits("HEAD", headIndex);
+      }
+    }
+    /** Branches that were merged and deleted live on as the second parents of merge commits. */
+    growFromMerges() {
+      const queue = this.limbs.flatMap((limb) => limb.commits);
+      for (const mergeCommit of queue) {
+        const { parentIndexes, subject } = this.commits[mergeCommit];
+        parentIndexes.slice(1).forEach((tip, mergedParentNumber) => {
+          if (tip === null || this.limbOfCommit[tip] !== null) {
+            return;
+          }
+          const name = parseMergeSubject(subject, mergedParentNumber).name ?? this.findBranchNameAt(tip);
+          queue.push(...this.claimCommits(name ?? UNNAMED_BRANCH, tip));
+        });
+      }
+    }
+    findBranchNameAt(commitIndex) {
+      const ref = this.history.refs.find(
+        (candidate) => candidate.kind === "branch" && candidate.commitIndex === commitIndex
+      );
+      return ref?.name ?? null;
+    }
+    growFromTags() {
+      for (const ref of this.history.refs) {
+        if (ref.kind === "tag" && this.limbOfCommit[ref.commitIndex] === null) {
+          this.claimCommits(ref.name, ref.commitIndex);
+          this.growFromMerges();
+        }
+      }
+    }
+    attachRefs() {
+      for (const ref of this.history.refs) {
+        const limb = this.limbOfCommit[ref.commitIndex];
+        if (ref.kind === "tag") {
+          const names = limb.tagsByCommit.get(ref.commitIndex) ?? [];
+          limb.tagsByCommit.set(ref.commitIndex, [...names, ref.name]);
+        } else if (limb.name === ref.name) {
+          limb.branchNames = [ref.name];
+        } else {
+          const sprout = this.createLimb(ref.name, ref.commitIndex, []);
+          sprout.branchNames = [ref.name];
+        }
+      }
+    }
+    recordMerges() {
+      this.commits.forEach((commit, commitIndex) => {
+        commit.parentIndexes.slice(1).forEach((tip, mergedParentNumber) => {
+          const limb = tip === null ? null : this.limbOfCommit[tip];
+          const isTip = limb?.commits.at(-1) === tip;
+          if (limb?.id > 0 && isTip && limb.mergeCommit === null) {
+            limb.mergeCommit = commitIndex;
+            limb.pullRequest = parseMergeSubject(commit.subject, mergedParentNumber).pullRequest;
+          }
+        });
+      });
+    }
+    setStates() {
+      const newestTime = this.commits.at(-1).time;
+      for (const limb of this.limbs) {
+        const isTrunk = limb.id === 0;
+        const isSprout = limb.commits.length === 0;
+        const lastTime = isSprout ? newestTime : this.commits[limb.commits.at(-1)].time;
+        const ageInDays = (newestTime - lastTime) / SECONDS_PER_DAY;
+        if (isTrunk) {
+          limb.state = LimbState.LIVE;
+        } else if (isSprout || limb.mergeCommit !== null) {
+          limb.state = LimbState.MERGED;
+        } else {
+          limb.state = ageInDays > STALE_AFTER_DAYS ? LimbState.STALE : LimbState.LIVE;
+        }
+      }
+    }
+    /** After a rewritten history the local and the remote main can both exist with different commits. */
+    renameTrunkCopies() {
+      const [trunk, ...others] = this.limbs;
+      for (const limb of others) {
+        if (limb.name === trunk.name && limb.branchNames.length > 0) {
+          limb.name = `${limb.name} (diverged copy)`;
+        }
+      }
+    }
+  };
+
   // src/ui/lists.js
   var STATE_ORDER = [LimbState.LIVE, LimbState.STALE, LimbState.MERGED];
   var STATE_DESCRIPTIONS = {
@@ -1280,6 +1411,17 @@
       onClick: () => onChoose(limb)
     }));
     return fillList(list, entries);
+  }
+  function fillRepositoryList(list, trees, onChoose) {
+    const entries = trees.map((tree) => ({
+      key: tree,
+      name: tree.name,
+      count: tree.scene.history.commits.length,
+      description: countOf(tree.scene.history.commits.length, "commit"),
+      leafState: null,
+      onClick: () => onChoose(tree)
+    }));
+    fillList(list, entries);
   }
   function describeState(limb) {
     if (limb.id === 0) {
@@ -1566,7 +1708,7 @@
   // src/view/camera.js
   var MIN_SCALE = 0.02;
   var MAX_SCALE = 8;
-  var Camera = class {
+  var Camera = class _Camera {
     constructor() {
       this.x = 0;
       this.y = 0;
@@ -1577,6 +1719,14 @@
     }
     toScreen(worldX, worldY) {
       return { x: (worldX - this.x) * this.scale, y: (worldY - this.y) * this.scale };
+    }
+    /** The same view for something that has been moved to (x, y) in the world. */
+    shifted(x, y) {
+      const camera2 = new _Camera();
+      camera2.x = this.x - x;
+      camera2.y = this.y - y;
+      camera2.scale = this.scale;
+      return camera2;
     }
     panBy(screenDeltaX, screenDeltaY) {
       this.x -= screenDeltaX / this.scale;
@@ -1679,7 +1829,7 @@
   }
 
   // src/view/flock.js
-  var MAX_BIRDS = 5;
+  var DEFAULT_MAX_BIRDS = 5;
   var PERCH_SPACING = 0.045;
   var MIN_SPEED = 0.12;
   var APPROACH_RATE = 1.6;
@@ -1689,7 +1839,8 @@
   var STEEP_LEAN = 0.4;
   var SLIDE_STEP = 0.04;
   var Flock = class {
-    constructor(scene2, random = Math.random) {
+    constructor(scene2, { maxBirds = DEFAULT_MAX_BIRDS, random = Math.random } = {}) {
+      this.maxBirds = maxBirds;
       this.scene = scene2;
       this.random = random;
       this.size = scene2.layout.trunkLength;
@@ -1714,7 +1865,7 @@
     /** The latest commit of each of the authors who committed last, newest first. */
     findNewestCommits() {
       const newestCommits = /* @__PURE__ */ new Map();
-      for (let index = this.scene.visibleCount - 1; index >= 0 && newestCommits.size < MAX_BIRDS; index--) {
+      for (let index = this.scene.visibleCount - 1; index >= 0 && newestCommits.size < this.maxBirds; index--) {
         const { author } = this.scene.history.commits[index];
         if (!newestCommits.has(author)) {
           newestCommits.set(author, index);
@@ -1815,6 +1966,60 @@
       return this.birds.find((bird) => distanceTo(bird) < maxDistance) ?? null;
     }
   };
+
+  // src/model/history.js
+  function createHistory(source) {
+    const commits = sortParentsFirst(source.commits);
+    const indexByHash = new Map(commits.map((commit, index) => [commit.hash, index]));
+    const indexedCommits = commits.map((commit) => ({
+      ...commit,
+      // Null marks a parent that was not loaded; its place matters because the first parent is special.
+      parentIndexes: commit.parents.map((hash) => indexByHash.get(hash) ?? null)
+    }));
+    const refs = source.refs.filter((ref) => indexByHash.has(ref.hash)).map((ref) => ({ ...ref, commitIndex: indexByHash.get(ref.hash) }));
+    return { ...source, commits: indexedCommits, refs, headIndex: indexByHash.get(source.headHash) ?? null };
+  }
+  function sortParentsFirst(commits) {
+    const byHash = new Map(commits.map((commit) => [commit.hash, commit]));
+    const placed = /* @__PURE__ */ new Map();
+    for (const start2 of commits) {
+      const stack = [start2];
+      while (stack.length > 0) {
+        const commit = stack.at(-1);
+        const parents = commit.parents.map((hash) => byHash.get(hash)).filter(Boolean);
+        const waiting = parents.filter((parent) => !placed.has(parent.hash));
+        if (placed.has(commit.hash)) {
+          stack.pop();
+        } else if (waiting.length > 0) {
+          stack.push(...waiting);
+        } else {
+          const parentTimes = parents.map((parent) => placed.get(parent.hash).time);
+          placed.set(commit.hash, { time: Math.max(commit.time, ...parentTimes), order: placed.size });
+          stack.pop();
+        }
+      }
+    }
+    return [...commits].sort((a, b) => {
+      const placeA = placed.get(a.hash);
+      const placeB = placed.get(b.hash);
+      return placeA.time - placeB.time || placeA.order - placeB.order;
+    });
+  }
+
+  // src/model/sorted-numbers.js
+  function countBelow(sortedNumbers, limit) {
+    let low = 0;
+    let high = sortedNumbers.length;
+    while (low < high) {
+      const middle = low + high >> 1;
+      if (sortedNumbers[middle] < limit) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
 
   // src/view/boughs.js
   var BOUGH_BARE_PART = 0.15;
@@ -2055,95 +2260,6 @@
     return bounds;
   }
 
-  // src/view/fruit-painter.js
-  var APPLE_RADIUS = 6;
-  var PEAR_RADIUS = 6;
-  var MIN_APPLE_SCREEN_RADIUS = 1.4;
-  var MIN_PEAR_SCREEN_RADIUS = 2.5;
-  var APPLE_PLACE = 0.8;
-  var SWING = 1.6;
-  function paintStalk(context2, from, radius, swing, theme2) {
-    const length = radius * 1.7;
-    const center = { x: from.x + Math.sin(swing) * length, y: from.y + Math.cos(swing) * length };
-    context2.beginPath();
-    context2.moveTo(from.x, from.y);
-    context2.lineTo(center.x, center.y);
-    context2.lineWidth = radius * 0.25;
-    context2.strokeStyle = theme2.woodLight;
-    context2.stroke();
-    return center;
-  }
-  function fillWithEdge(context2, radius, fill, theme2) {
-    context2.lineWidth = radius * 0.3;
-    context2.strokeStyle = theme2.sky;
-    context2.stroke();
-    context2.fillStyle = fill;
-    context2.fill();
-  }
-  function paintApple(context2, from, radius, swing, theme2) {
-    const { x, y } = paintStalk(context2, from, radius, swing, theme2);
-    context2.beginPath();
-    const curves = [
-      [0.45, -1.15, 1.2, -0.85, 1.05, 0.05],
-      [0.95, 0.75, 0.45, 1.1, 0, 0.88],
-      [-0.45, 1.1, -0.95, 0.75, -1.05, 0.05],
-      [-1.2, -0.85, -0.45, -1.15, 0, -0.6]
-    ];
-    context2.moveTo(x, y - radius * 0.6);
-    for (const curve of curves) {
-      const coordinates = curve.map((value, index) => (index % 2 === 0 ? x : y) + value * radius);
-      context2.bezierCurveTo(...coordinates);
-    }
-    fillWithEdge(context2, radius, theme2.apple, theme2);
-  }
-  function paintPear(context2, from, radius, swing, theme2) {
-    const { x, y } = paintStalk(context2, from, radius, swing, theme2);
-    context2.beginPath();
-    context2.moveTo(x, y - radius * 1.3);
-    context2.bezierCurveTo(
-      x + radius * 0.9,
-      y - radius * 1.2,
-      x + radius * 0.4,
-      y - radius * 0.4,
-      x + radius,
-      y
-    );
-    context2.bezierCurveTo(
-      x + radius * 1.4,
-      y + radius * 1.3,
-      x - radius * 1.4,
-      y + radius * 1.3,
-      x - radius,
-      y
-    );
-    context2.bezierCurveTo(
-      x - radius * 0.4,
-      y - radius * 0.4,
-      x - radius * 0.9,
-      y - radius * 1.2,
-      x,
-      y - radius * 1.3
-    );
-    fillWithEdge(context2, radius, theme2.tag, theme2);
-  }
-  function paintFruit(context2, camera2, scene2, theme2) {
-    const appleRadius = Math.max(APPLE_RADIUS, MIN_APPLE_SCREEN_RADIUS / camera2.scale);
-    const pearRadius = Math.max(PEAR_RADIUS, MIN_PEAR_SCREEN_RADIUS / camera2.scale);
-    const swingOf = (commitIndex) => scene2.wind.flutterAt(scene2.commitPlaces[commitIndex].seed) * SWING;
-    for (const view of scene2.limbViews) {
-      const { limb } = view;
-      if (limb.mergeCommit !== null && scene2.isCommitVisible(limb.mergeCommit)) {
-        const place = scene2.limbPoint(view, APPLE_PLACE);
-        paintApple(context2, place, appleRadius, swingOf(limb.mergeCommit), theme2);
-      }
-      for (const commitIndex of limb.tagsByCommit.keys()) {
-        if (scene2.isCommitVisible(commitIndex)) {
-          paintPear(context2, scene2.barkPoint(commitIndex), pearRadius, swingOf(commitIndex), theme2);
-        }
-      }
-    }
-  }
-
   // src/view/wind.js
   var TRUNK_SWAY = 0.011;
   var LIMB_SWAY = 6e-3;
@@ -2364,24 +2480,209 @@
   function shapeFraction(shape, position) {
     return shape.isBough ? shareAlong(position, shape.commits.length, BOUGH_BARE_PART) : commitFraction(shape.limb, position);
   }
-  function countBelow(sortedNumbers, limit) {
-    let low = 0;
-    let high = sortedNumbers.length;
-    while (low < high) {
-      const middle = low + high >> 1;
-      if (sortedNumbers[middle] < limit) {
-        low = middle + 1;
-      } else {
-        high = middle;
+
+  // src/view/forest.js
+  var GAP = 90;
+  var MIN_TREE_WIDTH = 460;
+  var GROUND_SHARE = 0.16;
+  var SKY_SHARE = 0.08;
+  var BIRDS_PER_TREE = 1;
+  function createScene(source) {
+    const history = createHistory(source);
+    const limbs = buildLimbs(history);
+    return new TreeScene(history, limbs, createLayout(history, limbs));
+  }
+  function plantForest(sources, screenArea) {
+    const trees = sources.map(createTree);
+    const { rows, bounds } = chooseRows(trees, screenArea);
+    for (const row of rows) {
+      placeRow(row);
+    }
+    const times = Float64Array.from(trees.flatMap((tree) => [...tree.times])).sort();
+    return { trees, rows, bounds, times };
+  }
+  function createTree(source) {
+    const scene2 = createScene(source);
+    const { left, right, top } = scene2.layout.bounds;
+    return {
+      source,
+      name: source.shortName,
+      scene: scene2,
+      flock: new Flock(scene2, { maxBirds: BIRDS_PER_TREE }),
+      times: createRisingTimes(scene2.history.commits),
+      // The trunk is in the middle of the tree's place even when the crown leans to one side.
+      width: Math.max(2 * Math.max(-left, right) + GAP, MIN_TREE_WIDTH),
+      height: -top,
+      x: 0,
+      y: 0,
+      groundHeight: 0
+    };
+  }
+  function createRisingTimes(commits) {
+    const times = new Float64Array(commits.length);
+    let latest = -Infinity;
+    commits.forEach((commit, index) => {
+      latest = Math.max(latest, commit.time);
+      times[index] = latest;
+    });
+    return times;
+  }
+  function chooseRows(trees, screenArea) {
+    let best = null;
+    for (let rowCount = 1; rowCount <= trees.length; rowCount++) {
+      const candidate = arrangeInRows(trees, rowCount);
+      const { left, right, top, bottom } = candidate.bounds;
+      const scale = Math.min(screenArea.width / (right - left), screenArea.height / (bottom - top));
+      if (best === null || scale > best.scale) {
+        best = { ...candidate, scale };
       }
     }
-    return low;
+    return best;
+  }
+  function arrangeInRows(trees, rowCount) {
+    const totalWidth = trees.reduce((sum, tree) => sum + tree.width, 0);
+    const wantedWidth = totalWidth / rowCount;
+    const rows = [];
+    let passedWidth = 0;
+    for (const tree of trees) {
+      const rowIndex = Math.min(Math.floor((passedWidth + tree.width / 2) / wantedWidth), rowCount - 1);
+      rows[rowIndex] ??= { trees: [], width: 0, height: 0, groundHeight: 0, y: 0 };
+      const row = rows[rowIndex];
+      row.trees.push(tree);
+      row.width += tree.width;
+      row.height = Math.max(row.height, tree.height);
+      passedWidth += tree.width;
+    }
+    const filledRows = rows.filter(Boolean);
+    let y = 0;
+    for (const row of filledRows) {
+      row.groundHeight = row.height * GROUND_SHARE;
+      y += row.height * (1 + SKY_SHARE);
+      row.y = y;
+      y += row.groundHeight;
+    }
+    const halfWidth = Math.max(...filledRows.map((row) => row.width)) / 2;
+    return { rows: filledRows, bounds: { left: -halfWidth, right: halfWidth, top: 0, bottom: y } };
+  }
+  function placeRow(row) {
+    let left = -row.width / 2;
+    for (const tree of row.trees) {
+      tree.x = left + tree.width / 2;
+      tree.y = row.y;
+      tree.groundHeight = row.groundHeight;
+      left += tree.width;
+    }
+  }
+  function setForestMoment(forest2, commitCount) {
+    const time = forest2.times[commitCount - 1];
+    for (const { times, scene: scene2, flock: flock2 } of forest2.trees) {
+      const visibleCount = countBelow(times, time + 0.5);
+      if (visibleCount !== scene2.visibleCount) {
+        scene2.setVisibleCount(visibleCount);
+        flock2.chooseTargets();
+      }
+    }
+    return time;
+  }
+  function findTreeAt(forest2, { x, y }) {
+    const isInside = (tree) => Math.abs(x - tree.x) < tree.width / 2 && y > tree.y - tree.height && y < tree.y + tree.groundHeight;
+    return forest2.trees.find(isInside) ?? null;
+  }
+
+  // src/view/fruit-painter.js
+  var APPLE_RADIUS = 6;
+  var PEAR_RADIUS = 6;
+  var MIN_APPLE_SCREEN_RADIUS = 1.4;
+  var MIN_PEAR_SCREEN_RADIUS = 2.5;
+  var APPLE_PLACE = 0.8;
+  var SWING = 1.6;
+  function paintStalk(context2, from, radius, swing, theme2) {
+    const length = radius * 1.7;
+    const center = { x: from.x + Math.sin(swing) * length, y: from.y + Math.cos(swing) * length };
+    context2.beginPath();
+    context2.moveTo(from.x, from.y);
+    context2.lineTo(center.x, center.y);
+    context2.lineWidth = radius * 0.25;
+    context2.strokeStyle = theme2.woodLight;
+    context2.stroke();
+    return center;
+  }
+  function fillWithEdge(context2, radius, fill, theme2) {
+    context2.lineWidth = radius * 0.3;
+    context2.strokeStyle = theme2.sky;
+    context2.stroke();
+    context2.fillStyle = fill;
+    context2.fill();
+  }
+  function paintApple(context2, from, radius, swing, theme2) {
+    const { x, y } = paintStalk(context2, from, radius, swing, theme2);
+    context2.beginPath();
+    const curves = [
+      [0.45, -1.15, 1.2, -0.85, 1.05, 0.05],
+      [0.95, 0.75, 0.45, 1.1, 0, 0.88],
+      [-0.45, 1.1, -0.95, 0.75, -1.05, 0.05],
+      [-1.2, -0.85, -0.45, -1.15, 0, -0.6]
+    ];
+    context2.moveTo(x, y - radius * 0.6);
+    for (const curve of curves) {
+      const coordinates = curve.map((value, index) => (index % 2 === 0 ? x : y) + value * radius);
+      context2.bezierCurveTo(...coordinates);
+    }
+    fillWithEdge(context2, radius, theme2.apple, theme2);
+  }
+  function paintPear(context2, from, radius, swing, theme2) {
+    const { x, y } = paintStalk(context2, from, radius, swing, theme2);
+    context2.beginPath();
+    context2.moveTo(x, y - radius * 1.3);
+    context2.bezierCurveTo(
+      x + radius * 0.9,
+      y - radius * 1.2,
+      x + radius * 0.4,
+      y - radius * 0.4,
+      x + radius,
+      y
+    );
+    context2.bezierCurveTo(
+      x + radius * 1.4,
+      y + radius * 1.3,
+      x - radius * 1.4,
+      y + radius * 1.3,
+      x - radius,
+      y
+    );
+    context2.bezierCurveTo(
+      x - radius * 0.4,
+      y - radius * 0.4,
+      x - radius * 0.9,
+      y - radius * 1.2,
+      x,
+      y - radius * 1.3
+    );
+    fillWithEdge(context2, radius, theme2.tag, theme2);
+  }
+  function paintFruit(context2, camera2, scene2, theme2) {
+    const appleRadius = Math.max(APPLE_RADIUS, MIN_APPLE_SCREEN_RADIUS / camera2.scale);
+    const pearRadius = Math.max(PEAR_RADIUS, MIN_PEAR_SCREEN_RADIUS / camera2.scale);
+    const swingOf = (commitIndex) => scene2.wind.flutterAt(scene2.commitPlaces[commitIndex].seed) * SWING;
+    for (const view of scene2.limbViews) {
+      const { limb } = view;
+      if (limb.mergeCommit !== null && scene2.isCommitVisible(limb.mergeCommit)) {
+        const place = scene2.limbPoint(view, APPLE_PLACE);
+        paintApple(context2, place, appleRadius, swingOf(limb.mergeCommit), theme2);
+      }
+      for (const commitIndex of limb.tagsByCommit.keys()) {
+        if (scene2.isCommitVisible(commitIndex)) {
+          paintPear(context2, scene2.barkPoint(commitIndex), pearRadius, swingOf(commitIndex), theme2);
+        }
+      }
+    }
   }
 
   // src/view/painter.js
   var LEAF_WIDTH = 8.5;
   var TWIG_WIDTH = 0.8;
   var MIN_LEAF_SCREEN_LENGTH = 3.2;
+  var FOREST_BRANCH_NAMES_MIN_SCALE = 0.6;
   var DIMMED_ALPHA = 0.13;
   var MIN_LIT_SCREEN_WIDTH = 2;
   var KNOT_RADIUS = 2.6;
@@ -2390,14 +2691,56 @@
   var ROOT_BASE_WIDTH = 0.5;
   var TAU3 = Math.PI * 2;
   function paintTree(context2, { size, camera: camera2, scene: scene2, flock: flock2, theme: theme2, marks: marks2, now }) {
-    const pixelRatio = size.pixelRatio;
-    context2.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    clear(context2, size);
+    useWorldUnits(context2, size, camera2);
+    paintGround(context2, camera2, size, theme2, 0, Infinity);
+    paintScene(context2, { size, camera: camera2, scene: scene2, flock: flock2, theme: theme2, marks: marks2, now });
+    useScreenUnits(context2, size);
+    paintLabels(context2, size, camera2, scene2, theme2, marks2.selectedLimb);
+  }
+  function paintForest(context2, { size, camera: camera2, forest: forest2, theme: theme2, now }) {
+    clear(context2, size);
+    useWorldUnits(context2, size, camera2);
+    const lastRow = forest2.rows.at(-1);
+    for (const row of forest2.rows) {
+      paintGround(context2, camera2, size, theme2, row.y, row === lastRow ? Infinity : row.groundHeight);
+    }
+    const nothingMarked = { hoveredCommit: null, selectedCommit: null, selectedLimb: null, author: null };
+    const treesOnScreen = forest2.trees.filter((tree) => isTreeOnScreen(tree, camera2, size));
+    for (const { x, y, scene: scene2, flock: flock2 } of treesOnScreen) {
+      const treeCamera = camera2.shifted(x, y);
+      useWorldUnits(context2, size, treeCamera);
+      paintScene(context2, { size, camera: treeCamera, scene: scene2, flock: flock2, theme: theme2, marks: nothingMarked, now });
+    }
+    useScreenUnits(context2, size);
+    for (const tree of treesOnScreen) {
+      const treeCamera = camera2.shifted(tree.x, tree.y);
+      if (camera2.scale >= FOREST_BRANCH_NAMES_MIN_SCALE) {
+        paintLabels(context2, size, treeCamera, tree.scene, theme2, null);
+      }
+      paintTreeName(context2, treeCamera, tree, theme2);
+    }
+  }
+  function isTreeOnScreen(tree, camera2, size) {
+    const topLeft = camera2.toWorld(0, 0);
+    const bottomRight = camera2.toWorld(size.width, size.height);
+    const halfWidth = tree.width / 2;
+    return tree.x + halfWidth > topLeft.x && tree.x - halfWidth < bottomRight.x && tree.y + tree.groundHeight > topLeft.y && tree.y - tree.height < bottomRight.y;
+  }
+  function clear(context2, size) {
+    useScreenUnits(context2, size);
     context2.clearRect(0, 0, size.width, size.height);
+  }
+  function useScreenUnits(context2, { pixelRatio }) {
+    context2.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  }
+  function useWorldUnits(context2, { pixelRatio }, camera2) {
     const scale = camera2.scale * pixelRatio;
     context2.setTransform(scale, 0, 0, scale, -camera2.x * scale, -camera2.y * scale);
     context2.lineCap = "round";
     context2.lineJoin = "round";
-    paintGround(context2, camera2, size, theme2);
+  }
+  function paintScene(context2, { size, camera: camera2, scene: scene2, flock: flock2, theme: theme2, marks: marks2, now }) {
     paintRoots(context2, scene2, theme2);
     paintLimbs(context2, camera2, scene2, theme2, marks2.selectedLimb);
     paintLeaves(context2, camera2, size, scene2, theme2, marks2.author);
@@ -2406,16 +2749,13 @@
     paintMergePath(context2, camera2, scene2, theme2, marks2.selectedLimb);
     paintPointedCommits(context2, camera2, scene2, theme2, marks2);
     paintBirds(context2, camera2, scene2, flock2, theme2, now);
-    context2.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    paintLabels(context2, size, camera2, scene2, theme2, marks2.selectedLimb);
   }
-  function paintGround(context2, camera2, size, theme2) {
-    const left = camera2.x;
-    const width = size.width / camera2.scale;
-    const bottom = camera2.y + size.height / camera2.scale;
-    if (bottom > 0) {
+  function paintGround(context2, camera2, size, theme2, top, height) {
+    const screenBottom = camera2.y + size.height / camera2.scale;
+    const visibleHeight = Math.min(height, screenBottom - top);
+    if (visibleHeight > 0) {
       context2.fillStyle = theme2.ground;
-      context2.fillRect(left, 0, width, bottom);
+      context2.fillRect(camera2.x, top, size.width / camera2.scale, visibleHeight);
     }
   }
   function fillTapered(context2, points, widths) {
@@ -2631,6 +2971,7 @@
   var NARROW_SCREEN = window.matchMedia("(max-width: 760px)");
   var REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)");
   var REPOSITORY_PARAMETER = "repo";
+  var USER_PARAMETER = "user";
   var BIRD_HOVER_PIXELS = 12;
   var BIRD_OUTING_INTERVAL_MS = 8e3;
   var WIND_FRAME_MS = 33;
@@ -2645,6 +2986,7 @@
   var theme = readTheme();
   var scene = null;
   var flock = null;
+  var forest = null;
   var isPaintScheduled = false;
   var isWindWanted = !REDUCED_MOTION.matches;
   var windTimer = null;
@@ -2664,7 +3006,7 @@
     isPaintScheduled = true;
     requestAnimationFrame((now) => {
       isPaintScheduled = false;
-      if (scene) {
+      if (shownTrees().length > 0) {
         const size = {
           width: canvas.clientWidth,
           height: canvas.clientHeight,
@@ -2672,23 +3014,35 @@
         };
         moveBirds(now);
         blowWind(now);
-        paintTree(context, { size, camera, scene, flock, theme, marks, now });
+        if (scene) {
+          paintTree(context, { size, camera, scene, flock, theme, marks, now });
+        } else {
+          paintForest(context, { size, camera, forest, theme, now });
+        }
       }
     });
   }
+  function shownTrees() {
+    if (scene) {
+      return [{ scene, flock }];
+    }
+    return forest ? forest.trees : [];
+  }
   function moveBirds(now) {
+    const flocks = shownTrees().map((tree) => tree.flock);
     if (REDUCED_MOTION.matches) {
-      flock.land();
+      flocks.forEach((each) => each.land());
       return;
     }
-    flock.step(now);
-    if (flock.isMoving) {
+    flocks.forEach((each) => each.step(now));
+    if (flocks.some((each) => each.isMoving)) {
       requestPaint();
     }
   }
   function blowWind(now) {
-    scene.wind.step(now);
-    if (scene.wind.isMoving && windTimer === null) {
+    const winds = shownTrees().map((tree) => tree.scene.wind);
+    winds.forEach((wind) => wind.step(now));
+    if (winds.some((wind) => wind.isMoving) && windTimer === null) {
       windTimer = setTimeout(() => {
         windTimer = null;
         requestPaint();
@@ -2697,16 +3051,22 @@
   }
   function updateWind() {
     const button = element("wind");
-    const isTooLarge = scene.history.commits.length > WIND_MAX_COMMITS;
-    scene.wind.isOn = isWindWanted && !isTooLarge;
+    const scenes = shownTrees().map((tree) => tree.scene);
+    const commitCount = scenes.reduce((sum, each) => sum + each.history.commits.length, 0);
+    const isTooLarge = commitCount > WIND_MAX_COMMITS;
+    const isOn = isWindWanted && !isTooLarge;
+    for (const { wind } of scenes) {
+      wind.isOn = isOn;
+    }
     button.disabled = isTooLarge;
-    button.title = isTooLarge ? "This tree has too many leaves to move smoothly" : "";
-    button.setAttribute("aria-pressed", String(scene.wind.isOn));
+    button.title = isTooLarge ? "There are too many leaves to move smoothly" : "";
+    button.setAttribute("aria-pressed", String(isOn));
     requestPaint();
   }
   function sendBirdOut() {
     if (!REDUCED_MOTION.matches && !document.hidden) {
-      flock.startOuting();
+      const trees = shownTrees();
+      trees[Math.floor(Math.random() * trees.length)].flock.startOuting();
       requestPaint();
     }
   }
@@ -2725,10 +3085,16 @@
     return { x: left, y: top, width: Math.max(right - left, 1), height: Math.max(bottom - top, 1) };
   }
   function fitTree() {
-    camera.fit(scene.layout.bounds, freeScreenArea());
+    camera.fit(scene ? scene.layout.bounds : forest.bounds, freeScreenArea());
     requestPaint();
   }
   function showMoment(visibleCount) {
+    if (!scene) {
+      const time = setForestMoment(forest, visibleCount);
+      element("moment-label").textContent = `${formatDate(time)}, commit ${formatNumber(visibleCount)}`;
+      requestPaint();
+      return;
+    }
     scene.setVisibleCount(visibleCount);
     flock.chooseTargets();
     const { commits } = scene.history;
@@ -2790,6 +3156,10 @@
     return flock.findBirdNear(feetPoint, BIRD_HOVER_PIXELS * scale);
   }
   function hover(position) {
+    if (!scene) {
+      hoverForest(position);
+      return;
+    }
     const bird = position && findBirdAt(position);
     const commitIndex = bird ? bird.commitIndex : position && findCommitAt(position);
     canvas.classList.toggle("pointing", commitIndex !== null);
@@ -2800,6 +3170,21 @@
     tooltip.hidden = commitIndex === null;
     if (commitIndex !== null) {
       fillTooltip(commitIndex);
+      placeTooltip(position);
+    }
+  }
+  function hoverForest(position) {
+    const tree = position && findTreeAt(forest, camera.toWorld(position.x, position.y));
+    canvas.classList.toggle("pointing", tree !== null);
+    tooltip.hidden = tree === null;
+    if (tree !== null) {
+      const { commits } = tree.scene.history;
+      const name = document.createElement("strong");
+      name.textContent = tree.name;
+      tooltip.replaceChildren(
+        name,
+        `${countOf(commits.length, "commit")}, latest ${formatDate(commits.at(-1).time)}`
+      );
       placeTooltip(position);
     }
   }
@@ -2818,24 +3203,60 @@
     tooltip.style.top = `${fitsBelow ? y + TOOLTIP_OFFSET_PIXELS : y - TOOLTIP_OFFSET_PIXELS - height}px`;
   }
   function click(position) {
+    if (!scene) {
+      const tree = findTreeAt(forest, camera.toWorld(position.x, position.y));
+      if (tree) {
+        showTreeOfForest(tree);
+      }
+      return;
+    }
     const commitIndex = findBirdAt(position)?.commitIndex ?? findCommitAt(position);
     chooseCommit(commitIndex);
     chooseLimb(commitIndex === null ? null : scene.commitPlaces[commitIndex].limb);
   }
   function showSource(source) {
-    const history = createHistory(source);
-    const limbs = buildLimbs(history);
-    scene = new TreeScene(history, limbs, createLayout(history, limbs));
+    scene = createScene(source);
     flock = new Flock(scene);
-    updateWind();
-    Object.assign(marks, { hoveredCommit: null, selectedCommit: null, selectedLimb: null, author: null });
-    element("commit-card").hidden = true;
-    tooltip.hidden = true;
+    const { history, limbs } = scene;
+    prepareView();
     markChosenBranch = fillBranchList(element("branches"), limbs, chooseBranchFromList);
     markChosenAuthor = fillAuthorList(element("authors"), history.commits, chooseAuthor);
     describeRepository(history, limbs);
     timeline.reset(history.commits.length);
     fitTree();
+  }
+  function prepareView() {
+    Object.assign(marks, { hoveredCommit: null, selectedCommit: null, selectedLimb: null, author: null });
+    element("commit-card").hidden = true;
+    tooltip.hidden = true;
+    document.body.dataset.view = scene ? "tree" : "forest";
+    element("back-to-forest").hidden = !scene || !forest;
+    element("load-whole").hidden = true;
+    updateWind();
+  }
+  function showForest() {
+    scene = null;
+    flock = null;
+    prepareView();
+    const { trees, times } = forest;
+    fillRepositoryList(element("repositories"), trees, showTreeOfForest);
+    element("repository-name").textContent = forest.name;
+    element("summary").textContent = [
+      countOf(trees.length, "repository", "repositories"),
+      countOf(times.length, "commit"),
+      `${formatDate(times[0])} – ${formatDate(times.at(-1))}`
+    ].join(", ");
+    element("notice").textContent = forest.notices.join(" ");
+    canvas.setAttribute(
+      "aria-label",
+      `The repositories of ${forest.name} drawn as a forest. The repository list tells the same as text.`
+    );
+    timeline.reset(times.length);
+    fitTree();
+  }
+  function showTreeOfForest(tree) {
+    showSource(tree.source);
+    element("load-whole").hidden = false;
   }
   function describeRepository(history, limbs) {
     const { commits } = history;
@@ -2858,11 +3279,11 @@
     element("open-folder").disabled = isBusy;
     element("github-form").querySelector("button").disabled = isBusy;
   }
-  async function open(load) {
+  async function open(load, show) {
     setBusy(true);
     element("error").textContent = "";
     try {
-      showSource(await load((message) => element("status").textContent = message));
+      show(await load((message) => element("status").textContent = message));
       startGrowing();
       return true;
     } catch (error) {
@@ -2895,25 +3316,53 @@
     }
     await openFolder(folderFromHandle(handle));
   }
+  function showOnlyTree(source) {
+    forest = null;
+    showSource(source);
+  }
   async function openFolder(folder) {
-    if (await open((onProgress) => readLocalRepository(folder, onProgress))) {
-      setRepositoryParameter(null);
+    const load = (onProgress) => readLocalRepository(folder, onProgress);
+    if (await open(load, showOnlyTree)) {
+      setAddressParameter(null);
     }
+  }
+  function readToken() {
+    return element("github-token").value.trim();
   }
   async function openGithub(input) {
     const address = parseRepositoryAddress(input);
-    if (!address) {
-      element("error").textContent = "Write the repository as owner/name, for example git/git.";
-      return;
-    }
-    const token = element("github-token").value.trim();
-    if (await open((onProgress) => readGithubRepository(address, token, onProgress))) {
-      setRepositoryParameter(`${address.owner}/${address.name}`);
+    const userName = parseUserName(input);
+    if (address) {
+      await openGithubRepository(address, showOnlyTree);
+    } else if (userName) {
+      await openGithubUser(userName);
+    } else {
+      element("error").textContent = "Write a name for all its repositories, or owner/name for one of them.";
     }
   }
-  function setRepositoryParameter(repository) {
+  async function openGithubRepository(address, show) {
+    const load = (onProgress) => readGithubRepository(address, readToken(), onProgress);
+    if (await open(load, show)) {
+      setAddressParameter(REPOSITORY_PARAMETER, `${address.owner}/${address.name}`);
+    }
+  }
+  async function openGithubUser(userName) {
+    const load = (onProgress) => readGithubUser(userName, readToken(), onProgress);
+    const show = ({ name, repositories, notices }) => {
+      forest = { name, notices, ...plantForest(repositories, freeScreenArea()) };
+      showForest();
+    };
+    if (await open(load, show)) {
+      setAddressParameter(USER_PARAMETER, userName);
+    }
+  }
+  function returnToForest() {
+    showForest();
+    setAddressParameter(USER_PARAMETER, forest.name);
+  }
+  function setAddressParameter(parameter, value) {
     const url = new URL(window.location.href);
-    url.search = repository ? `?${REPOSITORY_PARAMETER}=${repository}` : "";
+    url.search = parameter ? `?${parameter}=${value}` : "";
     window.history.replaceState(null, "", url);
   }
   function zoomMiddle(factor) {
@@ -2956,6 +3405,10 @@
       event.preventDefault();
       openGithub(element("github-address").value);
     });
+    element("back-to-forest").addEventListener("click", returnToForest);
+    element("load-whole").addEventListener("click", () => {
+      openGithubRepository(parseRepositoryAddress(scene.history.name), showSource);
+    });
     setInterval(sendBirdOut, BIRD_OUTING_INTERVAL_MS);
     new ResizeObserver(resizeCanvas).observe(canvas);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -2969,7 +3422,8 @@
       togglePanel();
     }
     showSource(createExampleSource());
-    const requested = new URLSearchParams(window.location.search).get(REPOSITORY_PARAMETER);
+    const parameters = new URLSearchParams(window.location.search);
+    const requested = parameters.get(REPOSITORY_PARAMETER) ?? parameters.get(USER_PARAMETER);
     if (requested) {
       element("github-address").value = requested;
       openGithub(requested);
