@@ -1,0 +1,27 @@
+name: Test
+
+on:
+  pull_request:
+  # The publishing workflow runs these same tests first.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run test:unit
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+      # The browser tests have just built the bundle again. It has to be the same as the committed one.
+      - name: Check that dist is up to date
+        run: git diff --exit-code dist

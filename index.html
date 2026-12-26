@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>gitree – See Your Git History as a Growing Tree | JP Hakoluoto</title>
+    <meta
+      name="description"
+      content="Free git history visualizer by JP Hakoluoto. Open a local or GitHub repository in the browser and watch its branches, commits and merges grow into a tree."
+    />
+    <meta name="author" content="JP Hakoluoto" />
+    <meta name="application-name" content="gitree" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="theme-color" content="#e9f1f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111b22" media="(prefers-color-scheme: dark)" />
+    <link rel="canonical" href="https://jiidu.github.io/gitree/" />
+    <link rel="author" href="https://jiidu.github.io/games/" />
+    <link rel="license" href="https://github.com/jiidu/gitree/blob/main/LICENSE" />
+    <link rel="sitemap" type="application/xml" href="sitemap.xml" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="gitree by JP Hakoluoto" />
+    <meta property="og:title" content="gitree – See Your Git History as a Growing Tree | JP Hakoluoto" />
+    <meta
+      property="og:description"
+      content="Free git history visualizer by JP Hakoluoto. Open a local or GitHub repository in the browser and watch its branches, commits and merges grow into a tree."
+    />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://jiidu.github.io/gitree/" />
+    <meta property="og:image" content="https://jiidu.github.io/gitree/docs/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="A git repository drawn as a tree, with the text gitree by JP Hakoluoto"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- The author has the same @id as on the Jiidu Games site, which ties the projects to one person. -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "@id": "https://jiidu.github.io/gitree/#app",
+            "name": "gitree",
+            "url": "https://jiidu.github.io/gitree/",
+            "image": "https://jiidu.github.io/gitree/docs/og.png",
+            "screenshot": "https://jiidu.github.io/gitree/docs/tree.png",
+            "description": "Free git history visualizer by JP Hakoluoto. Open a local or GitHub repository in the browser and watch its branches, commits and merges grow into a tree.",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Any",
+            "browserRequirements": "Requires JavaScript",
+            "inLanguage": "en",
+            "isAccessibleForFree": true,
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
+            "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+            "sameAs": "https://github.com/jiidu/gitree",
+            "author": { "@id": "https://jiidu.github.io/games/#author" },
+            "creator": { "@id": "https://jiidu.github.io/games/#author" },
+            "copyrightHolder": { "@id": "https://jiidu.github.io/games/#author" },
+            "copyrightYear": 2026
+          },
+          {
+            "@type": "Person",
+            "@id": "https://jiidu.github.io/games/#author",
+            "name": "JP Hakoluoto",
+            "givenName": "JP",
+            "familyName": "Hakoluoto",
+            "alternateName": "Jiidu",
+            "jobTitle": "Game and software developer",
+            "url": "https://jiidu.github.io/games/",
+            "sameAs": ["https://github.com/jiidu"]
+          }
+        ]
+      }
+    </script>
+
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="css/style.css" />
+    <!-- A bundle and not the modules in src, because browsers refuse to load modules when a page is opened as a file. -->
+    <script defer src="dist/gitree.js"></script>
+  </head>
+  <body>
+    <canvas id="tree" tabindex="0" role="img" aria-label="The repository drawn as a tree"></canvas>
+
+    <aside class="panel" id="panel">
+      <header class="panel-header">
+        <div>
+          <h1>gitree</h1>
+          <p class="byline">by <a href="https://jiidu.github.io/games/" rel="author">JP Hakoluoto</a></p>
+        </div>
+        <button type="button" id="toggle-panel" class="quiet" aria-expanded="true" aria-controls="panel-body">
+          Hide
+        </button>
+      </header>
+
+      <div id="panel-body">
+        <p>See the history of a git repository as a growing tree.</p>
+        <noscript>gitree needs JavaScript to read and draw a repository.</noscript>
+        <section aria-label="Open a repository">
+          <button type="button" id="open-folder" class="primary">Open a local repository</button>
+          <input type="file" id="folder-input" webkitdirectory hidden />
+          <p class="hint">
+            Pick the folder that contains <code>.git</code>. It is read here in the browser only.
+          </p>
+
+          <form id="github-form">
+            <label for="github-address">Or a repository on GitHub</label>
+            <div class="row">
+              <input
+                id="github-address"
+                placeholder="owner/name"
+                autocomplete="off"
+                spellcheck="false"
+                required
+              />
+              <button type="submit">Open</button>
+            </div>
+            <details>
+              <summary>Access token</summary>
+              <label for="github-token">
+                Needed for private repositories and long histories. Sent only to GitHub and forgotten when the
+                page closes.
+              </label>
+              <input id="github-token" type="password" autocomplete="off" />
+            </details>
+          </form>
+          <p id="status" role="status"></p>
+          <p id="error" role="alert"></p>
+        </section>
+
+        <section aria-labelledby="repository-name">
+          <h2 id="repository-name"></h2>
+          <p id="summary"></p>
+          <p id="notice" class="hint"></p>
+        </section>
+
+        <section>
+          <h2>Leaves are commits</h2>
+          <ul class="legend">
+            <li><span class="leaf live"></span>On a branch in progress, or the trunk</li>
+            <li><span class="leaf merged"></span>On a merged branch</li>
+            <li><span class="leaf stale"></span>Not merged, quiet for over 90 days</li>
+            <li><span class="fruit apple"></span>The branch was merged</li>
+            <li><span class="fruit tag"></span>Tag</li>
+            <li><span class="bud"></span>The branch still exists</li>
+            <li><span class="bird"></span>A recent author, by their newest commit</li>
+          </ul>
+          <p class="hint">Roots are the top-level directories with their number of files.</p>
+        </section>
+
+        <section>
+          <h2>Branches</h2>
+          <ul id="branches" class="list"></ul>
+        </section>
+
+        <section>
+          <h2>Authors</h2>
+          <ul id="authors" class="list"></ul>
+        </section>
+
+        <section>
+          <h2>About gitree</h2>
+          <p class="hint">
+            gitree is a free, open source git history visualizer made by JP Hakoluoto. The main branch is the
+            trunk, every other branch grows from the commit it was started from, and each commit is a leaf.
+            Press Grow to watch the project from its first commit to today.
+          </p>
+          <p class="hint">
+            It opens repositories from your own computer, which are never uploaded anywhere, and public
+            repositories from GitHub.
+          </p>
+          <p class="hint">
+            <a href="https://github.com/jiidu/gitree">Source code on GitHub</a><br />
+            <a href="https://jiidu.github.io/games/">More by JP Hakoluoto: free browser games</a>
+          </p>
+        </section>
+
+        <footer class="hint">
+          <p><a href="https://github.com/jiidu/gitree">gitree by JP Hakoluoto</a></p>
+          <p>
+            Copyright © 2026 JP Hakoluoto. Free software without any warranty, under the
+            <a href="https://github.com/jiidu/gitree/blob/main/LICENSE">GNU GPL version 3</a> with
+            <a href="https://github.com/jiidu/gitree/blob/main/ADDITIONAL-TERMS.txt">additional terms</a>.
+          </p>
+        </footer>
+      </div>
+    </aside>
+
+    <article class="card" id="commit-card" hidden>
+      <button type="button" id="close-card" class="quiet" aria-label="Close">✕</button>
+      <h2 id="commit-subject"></h2>
+      <dl id="commit-facts"></dl>
+    </article>
+
+    <div class="zoom" role="group" aria-label="View">
+      <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+      <button type="button" id="zoom-fit">Fit</button>
+      <button type="button" id="wind" aria-pressed="false">Wind</button>
+    </div>
+
+    <div class="timeline">
+      <button type="button" id="play">Grow</button>
+      <input type="range" id="moment" min="1" max="1" value="1" aria-label="Moment in history" />
+      <output id="moment-label" for="moment"></output>
+    </div>
+
+    <div class="tooltip" id="tooltip" hidden></div>
+  </body>
+</html>

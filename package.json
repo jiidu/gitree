@@ -1,0 +1,31 @@
+{
+  "name": "gitree",
+  "version": "0.1.0",
+  "description": "Draws the history of a git repository as a growing tree, in the browser",
+  "author": "JP Hakoluoto",
+  "license": "SEE LICENSE IN ADDITIONAL-TERMS.txt",
+  "homepage": "https://jiidu.github.io/gitree/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jiidu/gitree.git"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "npm run build && node scripts/serve.js",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run test:unit && npm run test:browser",
+    "test:unit": "node --test \"tests/unit/*.test.js\"",
+    "test:browser": "npm run build && playwright test",
+    "build": "esbuild src/app.js --bundle --format=iife --target=es2022 --charset=utf8 --outfile=dist/gitree.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.3"
+  }
+}
