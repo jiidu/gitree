@@ -1,11 +1,11 @@
-# gitree by JP Hakoluoto
+# gitree
 
 **gitree draws the history of a git repository as a growing tree, in the browser.** Branches are limbs, commits are
 leaves, merges bear apples, and the latest authors sit in the tree as birds.
 
 **Try it: https://jiidu.github.io/gitree/**
 
-More by JP Hakoluoto: [Jiidu Games](https://jiidu.github.io/games/), free open source browser games.
+Made by JP Hakoluoto
 
 ![A repository drawn as a tree, with its branches listed beside it](docs/tree.png)
 
