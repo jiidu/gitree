@@ -70,25 +70,7 @@ without an access token there is room for about 27 repositories with their newes
 
 ## Contributing
 
-Bug reports, ideas and code are welcome. Send pull requests against `dev`; it goes to `main` through another one.
-Every pull request is tested, and every push to `main` is tested and published to GitHub Pages.
-
-```sh
-npm install
-npm start              # builds and serves http://localhost:4173
-npm run build          # updates dist/gitree.js, which index.html uses
-npm test               # unit tests and browser tests
-npm run format
-```
-
-After changing anything in `src`, run the build and commit `dist/gitree.js` with the change.
-
-- `src/sources` reads repositories: git's own files from disk, or the GitHub API
-- `src/model` divides the commits into limbs
-- `src/view` places and draws the tree
-- `src/ui` holds the panel, the timeline and the pointer controls
-
-The browser tests need Chromium: `npx playwright install chromium`.
+Ideas, code and media are all welcome! I make my projects in the hope that others will enjoy them and find them useful too, so feel free to join in. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
 
 ## License
 
