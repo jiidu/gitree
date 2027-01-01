@@ -75,8 +75,7 @@ test('starts with the example tree and draws it', async ({ page }) => {
 test('tells search engines and visitors who made it', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveTitle(/gitree.*JP Hakoluoto/);
-  await expect(page.locator('.byline')).toHaveText('by JP Hakoluoto');
-  await expect(page.locator('.byline a')).toHaveAttribute('href', 'https://github.com/jiidu');
+  await expect(page.locator('footer a[rel="author"]')).toHaveAttribute('href', 'https://github.com/jiidu');
   await expect(page.locator('footer')).toContainText('gitree by JP Hakoluoto');
   const data = JSON.parse(await page.locator('script[type="application/ld+json"]').textContent());
   const [app, author] = data['@graph'];

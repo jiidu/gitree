@@ -5,8 +5,6 @@ leaves, merges bear apples, and the latest authors sit in the tree as birds.
 
 **Try it: https://jiidu.github.io/gitree/**
 
-Made by JP Hakoluoto
-
 ![A repository drawn as a tree, with its branches listed beside it](docs/tree.png)
 
 Everything happens in the browser: a repository on your own computer is never sent anywhere.
@@ -74,7 +72,7 @@ Ideas, code and media are all welcome! I make my projects in the hope that other
 
 ## License
 
-gitree is free software: Copyright (C) 2026 JP Hakoluoto, released under the GNU General Public License version 3
+gitree is free software: Copyright (C) 2026 [JP Hakoluoto](https://github.com/jiidu), released under the GNU General Public License version 3
 (GPL-3.0-only), with additional terms under section 7 of the license. See [LICENSE](LICENSE) for the license text and
 [ADDITIONAL-TERMS.txt](ADDITIONAL-TERMS.txt) for the additional terms.
 
