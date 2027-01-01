@@ -200,16 +200,6 @@ input:not([type='range']) {
   justify-content: space-between;
 }
 
-.byline {
-  color: var(--ink-soft);
-  font-size: 14px;
-}
-
-.byline a {
-  color: var(--ink);
-  font-weight: 600;
-}
-
 .panel.collapsed {
   width: auto;
 }
