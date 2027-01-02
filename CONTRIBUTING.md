@@ -18,6 +18,7 @@ npm start              # builds and serves http://localhost:4173
 npm run build          # updates dist/gitree.js, which index.html uses
 npm test               # unit tests and browser tests
 npm run format
+npm run lint           # mistakes such as unused code and misspelt names
 ```
 
 After changing anything in `src`, run the build and commit `dist/gitree.js` with the change.
