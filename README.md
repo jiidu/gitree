@@ -1,5 +1,10 @@
 # gitree
 
+[![Tests](https://github.com/jiidu/gitree/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/jiidu/gitree/actions/workflows/test.yml)
+[![License: GPLv3](https://img.shields.io/badge/license-GPLv3-5a9e1c.svg)](LICENSE)
+![Runtime dependencies: none](https://img.shields.io/badge/runtime%20dependencies-none-5a9e1c.svg)
+![Runs in the browser](https://img.shields.io/badge/runs%20in-the%20browser-5a9e1c.svg)
+
 **gitree draws the history of a git repository as a growing tree, in the browser.** Branches are limbs, commits are
 leaves, merges bear apples, and the latest authors sit in the tree as birds.
 
